@@ -1,2 +1,0 @@
-[console_scripts]
-key-manager = key_manager.cli:main
