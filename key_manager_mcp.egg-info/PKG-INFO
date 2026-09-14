@@ -1,0 +1,10 @@
+Metadata-Version: 2.4
+Name: key-manager-mcp
+Version: 0.1.0
+Summary: Credential vault and secure execution proxy MCP server for AI agents
+License: MIT
+Requires-Python: >=3.11
+Requires-Dist: mcp>=1.2.0
+Requires-Dist: cryptography>=43.0
+Requires-Dist: httpx<1.0,>=0.27
+Requires-Dist: pyyaml>=6.0

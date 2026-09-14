@@ -1,0 +1,328 @@
+"""Tests for key_manager.manifest — service registry."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from key_manager.manifest import AuthConfig, Manifest, ServiceConfig, ServiceType
+
+SAMPLE_YAML = """\
+services:
+  hermes:
+    type: secret
+    description: "Hermes Agent API key"
+    vault_file: hermes.enc
+    default_ttl: 4h
+    env_var: HERMES_API_KEY
+    auth:
+      base_url: "http://192.168.51.2:8642"
+      header: "Authorization"
+      prefix: "Bearer "
+
+  copperdock-ssh:
+    type: ssh
+    description: "Copperdock server SSH key"
+    key_path: ~/.ssh/copperdock_ed25519
+    ssh_host: copperdock
+    default_ttl: 4h
+
+  gcloud-oauth:
+    type: oauth
+    description: "Google Cloud auth"
+    unlock_command: "gcloud auth application-default login"
+    token_path: ~/.config/gcloud/application_default_credentials.json
+    default_ttl: 1h
+"""
+
+
+class TestLoadFromYamlString:
+    """Tests loading manifests from YAML strings."""
+
+    def test_load_from_yaml_string_fields(self):
+        manifest = Manifest.from_yaml(SAMPLE_YAML)
+        assert len(manifest.services) == 3
+
+        hermes = manifest.get_service("hermes")
+        assert hermes.name == "hermes"
+        assert hermes.type == ServiceType.SECRET
+        assert hermes.description == "Hermes Agent API key"
+        assert hermes.vault_file == "hermes.enc"
+        assert hermes.default_ttl == "4h"
+        assert hermes.env_var == "HERMES_API_KEY"
+        assert hermes.auth is not None
+        assert hermes.auth.base_url == "http://192.168.51.2:8642"
+        assert hermes.auth.header == "Authorization"
+        assert hermes.auth.prefix == "Bearer "
+
+        ssh = manifest.get_service("copperdock-ssh")
+        assert ssh.name == "copperdock-ssh"
+        assert ssh.type == ServiceType.SSH
+        assert ssh.description == "Copperdock server SSH key"
+        assert ssh.key_path == str(Path.home() / ".ssh/copperdock_ed25519")
+        assert ssh.ssh_host == "copperdock"
+        assert ssh.default_ttl == "4h"
+
+        oauth = manifest.get_service("gcloud-oauth")
+        assert oauth.name == "gcloud-oauth"
+        assert oauth.type == ServiceType.OAUTH
+        assert oauth.description == "Google Cloud auth"
+        assert oauth.unlock_command == "gcloud auth application-default login"
+        assert oauth.token_path == str(
+            Path.home() / ".config/gcloud/application_default_credentials.json"
+        )
+        assert oauth.default_ttl == "1h"
+
+    def test_load_method_with_string_argument(self):
+        manifest = Manifest()
+        manifest.load(SAMPLE_YAML)
+        assert "hermes" in manifest
+        assert "copperdock-ssh" in manifest
+        assert "gcloud-oauth" in manifest
+
+
+class TestRoundTrip:
+    """Tests save -> load -> verify equality round-trip."""
+
+    def test_round_trip_save_and_load(self, tmp_path: Path):
+        manifest_path = tmp_path / "manifest.yaml"
+        manifest1 = Manifest(path=manifest_path)
+
+        hermes = ServiceConfig(
+            name="hermes",
+            type=ServiceType.SECRET,
+            description="Hermes Agent API key",
+            vault_file="hermes.enc",
+            default_ttl="4h",
+            env_var="HERMES_API_KEY",
+            auth=AuthConfig(
+                base_url="http://192.168.51.2:8642",
+                header="Authorization",
+                prefix="Bearer ",
+            ),
+        )
+        ssh = ServiceConfig(
+            name="copperdock-ssh",
+            type=ServiceType.SSH,
+            description="Copperdock server SSH key",
+            key_path=str(Path.home() / ".ssh/copperdock_ed25519"),
+            ssh_host="copperdock",
+            default_ttl="4h",
+        )
+        oauth = ServiceConfig(
+            name="gcloud-oauth",
+            type=ServiceType.OAUTH,
+            description="Google Cloud auth",
+            unlock_command="gcloud auth login",
+            token_path=str(Path.home() / ".config/gcloud/credentials.json"),
+            default_ttl="1h",
+            metadata={"project": "my-project"},
+        )
+
+        manifest1.add_service(hermes)
+        manifest1.add_service(ssh)
+        manifest1.add_service(oauth)
+        manifest1.save()
+
+        assert manifest_path.exists()
+
+        manifest2 = Manifest(path=manifest_path)
+        manifest2.load()
+
+        assert len(manifest2.services) == 3
+        assert manifest2.get_service("hermes") == hermes
+        assert manifest2.get_service("copperdock-ssh") == ssh
+        assert manifest2.get_service("gcloud-oauth") == oauth
+        assert manifest2.services == manifest1.services
+
+    def test_round_trip_nested_directory_creation(self, tmp_path: Path):
+        manifest_path = tmp_path / "subdir" / "nested" / "manifest.yaml"
+        manifest = Manifest(path=manifest_path)
+        manifest.add_service(
+            ServiceConfig(name="test", type=ServiceType.SECRET)
+        )
+        manifest.save()
+        assert manifest_path.exists()
+
+        loaded = Manifest(path=manifest_path)
+        loaded.load()
+        assert loaded.get_service("test").name == "test"
+
+
+class TestServiceOperations:
+    """Tests add, remove, get, list operations on Manifest."""
+
+    def test_add_and_get_service(self):
+        manifest = Manifest()
+        svc = ServiceConfig(
+            name="my-service",
+            type=ServiceType.SECRET,
+            description="A test service",
+        )
+        manifest.add_service(svc)
+
+        assert manifest.get_service("my-service") == svc
+        assert "my-service" in manifest
+        assert manifest["my-service"] == svc
+        assert len(manifest) == 1
+
+    def test_add_overwrites_existing_service(self):
+        manifest = Manifest()
+        svc1 = ServiceConfig(name="svc", type=ServiceType.SECRET, description="v1")
+        svc2 = ServiceConfig(name="svc", type=ServiceType.SECRET, description="v2")
+
+        manifest.add_service(svc1)
+        assert manifest.get_service("svc").description == "v1"
+
+        manifest.add_service(svc2)
+        assert manifest.get_service("svc").description == "v2"
+        assert len(manifest) == 1
+
+    def test_get_nonexistent_raises_key_error(self):
+        manifest = Manifest()
+        with pytest.raises(KeyError, match="nonexistent"):
+            manifest.get_service("nonexistent")
+
+    def test_remove_service(self):
+        manifest = Manifest()
+        svc = ServiceConfig(name="to-remove", type=ServiceType.SECRET)
+        manifest.add_service(svc)
+        assert "to-remove" in manifest
+
+        removed = manifest.remove_service("to-remove")
+        assert removed == svc
+        assert "to-remove" not in manifest
+        assert len(manifest) == 0
+
+    def test_remove_nonexistent_raises_key_error(self):
+        manifest = Manifest()
+        with pytest.raises(KeyError, match="nonexistent"):
+            manifest.remove_service("nonexistent")
+
+    def test_list_services(self):
+        manifest = Manifest()
+        assert manifest.list_services() == []
+
+        svc1 = ServiceConfig(name="svc1", type=ServiceType.SECRET)
+        svc2 = ServiceConfig(name="svc2", type=ServiceType.SSH)
+        manifest.add_service(svc1)
+        manifest.add_service(svc2)
+
+        services = manifest.list_services()
+        assert len(services) == 2
+        assert services[0] == svc1
+        assert services[1] == svc2
+
+
+class TestPathExpansion:
+    """Tests tilde path expansion for key_path and token_path."""
+
+    def test_key_path_expansion_in_config(self):
+        svc = ServiceConfig(
+            name="ssh_test",
+            type=ServiceType.SSH,
+            key_path="~/.ssh/my_key",
+        )
+        assert svc.key_path == str(Path.home() / ".ssh/my_key")
+        assert not svc.key_path.startswith("~")
+
+    def test_token_path_expansion_in_config(self):
+        svc = ServiceConfig(
+            name="oauth_test",
+            type=ServiceType.OAUTH,
+            token_path="~/.config/app/token.json",
+        )
+        assert svc.token_path == str(Path.home() / ".config/app/token.json")
+        assert not svc.token_path.startswith("~")
+
+    def test_key_path_expansion_on_yaml_load(self):
+        yaml_content = """\
+services:
+  copperdock:
+    type: ssh
+    key_path: ~/.ssh/copperdock_ed25519
+    token_path: ~/.tokens/auth.json
+"""
+        manifest = Manifest.from_yaml(yaml_content)
+        svc = manifest.get_service("copperdock")
+        assert svc.key_path == str(Path.home() / ".ssh/copperdock_ed25519")
+        assert svc.token_path == str(Path.home() / ".tokens/auth.json")
+
+    def test_empty_paths_not_expanded(self):
+        svc = ServiceConfig(name="no_paths", type=ServiceType.SECRET)
+        assert svc.key_path == ""
+        assert svc.token_path == ""
+
+
+class TestMissingAndEmptyFile:
+    """Tests graceful handling of missing or empty manifest files."""
+
+    def test_missing_file_creates_empty_manifest(self, tmp_path: Path):
+        nonexistent = tmp_path / "does_not_exist.yaml"
+        manifest = Manifest(path=nonexistent)
+        manifest.load()
+
+        assert len(manifest.services) == 0
+        assert manifest.list_services() == []
+
+    def test_empty_file_creates_empty_manifest(self, tmp_path: Path):
+        empty_file = tmp_path / "empty.yaml"
+        empty_file.write_text("")
+        manifest = Manifest(path=empty_file)
+        manifest.load()
+
+        assert len(manifest.services) == 0
+
+    def test_whitespace_only_file_creates_empty_manifest(self, tmp_path: Path):
+        ws_file = tmp_path / "whitespace.yaml"
+        ws_file.write_text("   \n\n  \n")
+        manifest = Manifest(path=ws_file)
+        manifest.load()
+
+        assert len(manifest.services) == 0
+
+    def test_services_empty_in_yaml(self, tmp_path: Path):
+        content_file = tmp_path / "empty_services.yaml"
+        content_file.write_text("services: {}\n")
+        manifest = Manifest(path=content_file)
+        manifest.load()
+
+        assert len(manifest.services) == 0
+
+
+class TestAuthConfig:
+    """Tests AuthConfig defaults and serialization."""
+
+    def test_auth_config_defaults(self):
+        auth = AuthConfig()
+        assert auth.base_url == ""
+        assert auth.header == "Authorization"
+        assert auth.prefix == "Bearer "
+
+    def test_auth_config_custom(self):
+        auth = AuthConfig(
+            base_url="https://api.example.com",
+            header="X-API-Key",
+            prefix="",
+        )
+        d = auth.to_dict()
+        assert d["base_url"] == "https://api.example.com"
+        assert d["header"] == "X-API-Key"
+        assert d["prefix"] == ""
+
+        loaded = AuthConfig.from_dict(d)
+        assert loaded.base_url == auth.base_url
+        assert loaded.header == auth.header
+        assert loaded.prefix == auth.prefix
+
+    def test_service_config_accepts_auth_dict(self):
+        svc = ServiceConfig(
+            name="test",
+            type=ServiceType.SECRET,
+            auth={"base_url": "http://localhost:8080", "header": "Token"},  # type: ignore
+        )
+        assert isinstance(svc.auth, AuthConfig)
+        assert svc.auth.base_url == "http://localhost:8080"
+        assert svc.auth.header == "Token"
+        assert svc.auth.prefix == "Bearer "

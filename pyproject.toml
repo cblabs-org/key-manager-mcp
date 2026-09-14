@@ -1,0 +1,20 @@
+[project]
+name = "key-manager-mcp"
+version = "0.1.0"
+description = "Credential vault and secure execution proxy MCP server for AI agents"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "mcp>=1.2.0",
+    "cryptography>=43.0",
+    "httpx>=0.27,<1.0",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+key-manager = "key_manager.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
