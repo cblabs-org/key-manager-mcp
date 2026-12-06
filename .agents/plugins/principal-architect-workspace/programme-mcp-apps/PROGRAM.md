@@ -54,7 +54,7 @@ prs:
   required_skills:
   - plugin
   - mcp-app-development
-  status: PLANNED
+  status: GRADUATED
   github_pr: null
 ---
 

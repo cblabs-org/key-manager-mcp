@@ -22,7 +22,7 @@ charter:
     -v
   charter_locked: true
   charter_hash: 07290bf95054dc067945bdd292275b69e3500d48b079a174a2d2dbea17867cbe
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-06T21:41:23.087223Z'
 github_pr: 3
 work_orders:
@@ -100,3 +100,17 @@ PR-03 decomposes into three sequential, non-overlapping Work Orders strictly ins
 | Date | Role | Action | Notes |
 |---|---|---|---|
 | 2026-12-06 | `pa` | Authored PR-03 Implementation Plan & Work Orders (`WO-03.1`–`WO-03.3`) | Planning-only mode; Part I Charter preserved untouched. |
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-03` / `pr-03-antigravity-plugin` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-06
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`cd24115b0505`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-03.1 | COMPLETED | 1 | `11d12d57a234` |
+| WO-03.2 | COMPLETED | 1 | `67d5b346ad4b` |
+| WO-03.3 | COMPLETED | 1 | `879c2b7848b5` |
+<!-- pa:graduation-summary end -->

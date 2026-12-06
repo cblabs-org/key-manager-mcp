@@ -52,3 +52,27 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
+
+## plugin/**
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-03-antigravity-plugin](../pr-03-antigravity-plugin/PROJECT.md) | Antigravity Plugin Packaging, Skill, Logo, Docs & Install Script | [PROJECT.md](../pr-03-antigravity-plugin/PROJECT.md) |
+
+## scripts/**
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-03-antigravity-plugin](../pr-03-antigravity-plugin/PROJECT.md) | Antigravity Plugin Packaging, Skill, Logo, Docs & Install Script | [PROJECT.md](../pr-03-antigravity-plugin/PROJECT.md) |
+
+## README.md
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-03-antigravity-plugin](../pr-03-antigravity-plugin/PROJECT.md) | Antigravity Plugin Packaging, Skill, Logo, Docs & Install Script | [PROJECT.md](../pr-03-antigravity-plugin/PROJECT.md) |
+
+## tests/test_plugin_manifest.py
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-03-antigravity-plugin](../pr-03-antigravity-plugin/PROJECT.md) | Antigravity Plugin Packaging, Skill, Logo, Docs & Install Script | [PROJECT.md](../pr-03-antigravity-plugin/PROJECT.md) |
