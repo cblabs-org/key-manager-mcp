@@ -4,7 +4,7 @@ wo_id: WO-03.2
 pr_id: PR-03
 title: Implement Plugin Installer & Safe mcp_config.json Migration Script
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - scripts/install_plugin.py
 forbidden_files: []
@@ -16,7 +16,20 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 81f02aacbfc6a992be8224c731d12d7731c41bfa0c0c76f2df155f203cc863bb
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_7b512e0cc5c3
+  commit_sha: 67d5b346ad4be09aeb909431a5aa9f56930b248a
+  files_modified:
+  - scripts/install_plugin.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    scripts/install_plugin.py --dry-run && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 250 passed in 16.17s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-03.2 — Implement Plugin Installer & Safe mcp_config.json Migration Script
@@ -95,4 +108,21 @@ Your objective is to implement `scripts/install_plugin.py` to validate the `plug
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Implemented Installer & Migration Script
+- [`scripts/install_plugin.py`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/scripts/install_plugin.py): Stdlib-only Python >= 3.11 module and CLI (`main(argv=None) -> int`):
+  - `ALLOWED_PLUGIN_FIELDS`: Exact allowlist of the 10 Antigravity `plugin.json` top-level keys (`name`, `displayName`, `version`, `description`, `logo`, `suggestedPrompts`, `author`, `homepage`, `repository`, `disabled`).
+  - `validate_plugin_bundle(plugin_dir, run_agy=True) -> list[str]`: Validates `plugin.json` (allowlisted keys, `name == "key-manager"`, `1..3` non-empty string `suggestedPrompts`, safe relative `logo` inside `plugin_dir`), `mcp_config.json` (`mcpServers.vault` present, `"key-manager"` collision rejected), `rules/AGENTS.md` (UTF-8, `< 8192` bytes, no leading `---`), `skills/key-manager/SKILL.md` (valid YAML frontmatter with non-empty `name` and `description`), and optional `agy plugin validate <dir> --strict` (non-fatal note when `agy` is absent, `ValueError` on non-zero exit).
+  - `install_plugin_link(plugin_dir, target_dir, *, copy=False, force=False, dry_run=False) -> str`: Idempotent symlink installation (atomic temp-symlink + `os.replace` for stale/broken symlinks), `FileExistsError` on non-symlink collisions unless `force=True` (backs up existing directory/file to unique `.bak.<YYYYMMDDTHHMMSS>`), and `--copy` mode via `shutil.copytree(..., copy_function=shutil.copy2)` preserving script executable bits.
+  - `ensure_cli_symlink(venv_cli, bin_link, *, force=False, dry_run=False) -> str`: Idempotently links `bin_link -> venv_cli.resolve()`, warns cleanly in `--dry-run` if `venv_cli` is missing, and refuses to overwrite non-symlink files unless `force=True`.
+  - `migrate_mcp_config(mcp_config_path, *, server_key="key-manager", dry_run=False) -> dict`: Returns `{"changed", "backup_path", "removed_key", "message"}`; performs zero disk writes when `dry_run=True` or `server_key` is absent; creates non-colliding timestamped `<path>.bak.<YYYYMMDDTHHMMSS>` preserving exact bytes/permissions, preserves sibling `mcpServers` and top-level keys, and writes updated JSON atomically via temp file in `mcp_config_path.parent` + `os.chmod` + `os.replace`.
+  - CLI flags: `--dry-run`, `--plugin-dir`, `--target-dir`, `--mcp-config`, `--bin-dir`, `--copy`, `--force`, `--skip-agy`, `--skip-migrate`, printing a `[key-manager](customization://<dir>)` management link and confirming `~/.key-manager/` and `~/.gemini/config/config.json` were untouched.
+
+### Decisions Made & Dead Ends
+- **Decision (Stdlib YAML frontmatter parser):** Implemented `_parse_yaml_frontmatter` using stdlib only so `scripts/install_plugin.py` has zero third-party dependencies while supporting folded/literal multiline YAML scalars (`>-`, `>`, `|-`, `|`) used by `plugin/skills/key-manager/SKILL.md`.
+- **Decision (Restrictive-mode backup & atomic symlink replacement):** `_write_backup_bytes` creates backup files exclusively (`O_CREAT | O_EXCL`) with mode `0o600` (if source lacks owner-write) before calling `os.chmod(backup_path, orig_mode)` to preserve even read-only restrictive modes (`0o400`/`0o600`) without transient world-readable exposure; `_atomic_symlink` uses a temp symlink + `os.replace` in `link_path.parent` to update stale symlinks atomically.
+- **Dead ends:** None encountered.
+
+### Verification
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python scripts/install_plugin.py --dry-run`: Exited `0`, validated `plugin/` (`plugin.json`, `mcp_config.json`, `rules/AGENTS.md` 1867 bytes, `skills/key-manager/SKILL.md`, and `agy plugin validate --strict`), reported planned plugin symlink, confirmed `~/.local/bin/key-manager` already up-to-date, and reported dry-run migration plan for `~/.gemini/config/mcp_config.json` (preserving 13 sibling servers) with zero mutations on disk.
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`: `250 passed in 16.13s`.
+- Verified all validation failure branches, symlink/copy/force transitions, and permission-preserving `migrate_mcp_config` flows in an isolated ephemeral `TemporaryDirectory`.
