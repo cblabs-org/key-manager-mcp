@@ -21,9 +21,9 @@ findings:
   axis: edge_cases
   file_path: ui/src/vault/main.ts
   line_range: L297-L308, L436-L483
-  summary: onAddService, onImportSecret, and onRemoveService call announce(...) before
-    dialogs.ts closes the modal dialog, so announce() returns early on document.querySelector("dialog[open]")
-    and suppresses the polite
+  summary: 'onAddService, onImportSecret, and onRemoveService call announce(...) before
+    dialogs.ts closes the modal dialog, so announce() returns early on document.querySelector(''dialog[open]'')
+    and suppresses the polite #vault-live-status screen-reader announcement.'
   remediation: Invoke announce(...) after the modal dialog closes (for example in
     the dialog close flow or after close() executes) so screen-reader live-region
     announcements fire once the main view is no longer inert.
