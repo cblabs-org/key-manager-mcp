@@ -49,6 +49,44 @@ socket_server = SocketServer(store, socket_path=SOCKET_PATH)
 # ---------------------------------------------------------------------------
 # MCP Server
 # ---------------------------------------------------------------------------
+SERVER_INSTRUCTIONS = """\
+Key Manager manages encrypted credentials (~/.key-manager/vault/) and a service
+manifest (~/.key-manager/manifest.yaml) with time-bounded in-memory unlocks.
+Agents never see raw secrets or passwords; `import` and `unlock` prompt
+interactively via getpass and must always be run by the user in their own
+terminal (never via agent shell tools).
+
+Agent workflow:
+1. Call `list_credentials` to discover configured services and lock status.
+2. Call `request_unlock(service, ttl)` when a service is locked (returns the
+   terminal command for the user to run).
+3. Use `authenticated_request`, `run_with_credential`, or `ssh_command` once
+   unlocked.
+
+User CLI (`key-manager`, on $PATH at ~/.local/bin/key-manager or
+/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/key-manager):
+- Add + import + unlock an env-var secret (for `run_with_credential`):
+    key-manager add <service> --type secret --env-var <ENV_VAR> --description "<desc>" [--ttl 4h]
+    key-manager import <service>
+    key-manager unlock <service> [4h]
+- Add + import + unlock an HTTP API secret (for `authenticated_request`):
+    key-manager add <service> --type secret --base-url <URL> [--auth-header Authorization] [--auth-prefix "Bearer "] [--env-var <ENV_VAR>] --description "<desc>" [--ttl 4h]
+    key-manager import <service>
+    key-manager unlock <service> [4h]
+- Add or generate an SSH key (for `ssh_command`):
+    key-manager add <service> --type ssh --link <path/to/key> --ssh-host <host> --description "<desc>" [--ttl 4h]
+    key-manager generate <service> [--algorithm ed25519|rsa] [--path <path>] [--ssh-host <host>] [--description "<desc>"] [--ttl 4h]
+    key-manager unlock <service> [4h]
+- Add an OAuth service:
+    key-manager add <service> --type oauth --unlock-command "<cmd>" --description "<desc>" [--ttl 4h]
+    key-manager unlock <service> [4h]
+- Other commands:
+    key-manager status
+    key-manager lock <service> | key-manager lock --all
+    key-manager remove <service>
+    key-manager encrypt <ssh-service>
+"""
+
 mcp = MCPServer(
     "Key Manager",
     description=(
@@ -58,6 +96,7 @@ mcp = MCPServer(
         "to unlock them, and make authenticated requests — without "
         "ever seeing the key material."
     ),
+    instructions=SERVER_INSTRUCTIONS,
 )
 
 
@@ -126,7 +165,13 @@ async def request_unlock(service: str, ttl: str = "4h") -> str:
         return json.dumps({
             "error": f"Unknown service: '{service}'",
             "available": [s.name for s in manifest.list_services()],
-        })
+            "hint": (
+                f"To register and unlock '{service}' in your terminal:\n"
+                f"  key-manager add {service} --type secret --env-var <ENV_VAR> --description \"<description>\" --ttl {ttl}\n"
+                f"  key-manager import {service}\n"
+                f"  key-manager unlock {service} {ttl}"
+            ),
+        }, indent=2)
 
     # Check if already unlocked
     if store.is_unlocked(service):
