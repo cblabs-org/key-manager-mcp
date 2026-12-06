@@ -7,15 +7,11 @@
 
 | Program | Plan | Status |
 |---|---|---|
-| `prog-mcp-apps` | [PROGRAM.md](../programme-mcp-apps/PROGRAM.md) | `ACTIVE` (Chartered PR-01..PR-03) |
 
 ## Active Projects
 
 | Project | Status | Modules | Context |
 |---|---|---|---|
-| `PR-01` (`pr-01-hardening-and-backend`) | `PLANNED` | `key_manager/**`, `tests/**`, `pyproject.toml`, `.gitignore` | Security hardening, AuditLog, SSH lock/unlock, MCP App backend (`WO-01.1`–`WO-01.4`) |
-| `PR-02` (`pr-02-mcp-app-ui`) | `PLANNED` | `ui/**`, `key_manager/ui_dist/**`, `key_manager/ui_assets.py`, `tests/**`, `pyproject.toml`, `.gitignore` | Single-file Vite UI bundles `vault.html` & `unlock-card.html` (`WO-02.1`–`WO-02.4`) |
-| `PR-03` (`pr-03-antigravity-plugin`) | `PLANNED` | `plugin/**`, `scripts/**`, `README.md`, `tests/test_plugin_manifest.py` | Antigravity plugin bundle, installer/migration script, docs (`WO-03.1`–`WO-03.3`) |
 
 ## Recently Completed (last 5)
 

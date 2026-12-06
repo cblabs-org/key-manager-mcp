@@ -3,7 +3,7 @@ schema_version: 1
 programme_id: prog-mcp-apps
 title: Key Manager MCP Apps, System Hardening & Antigravity Plugin
 base_branch: main
-status: ACTIVE
+status: COMPLETED
 prs:
 - id: PR-01
   slug: pr-01-hardening-and-backend
@@ -177,3 +177,4 @@ main
 |---|---|---|---|
 | 2026-12-06 | `chief` | Initialized `prog-mcp-apps` and defined invariants & cross-PR contracts | Incorporates user decisions: Phases 1+2 together, full plugin packaging, password-required TTL extension, and system hardening fixes (stale `.venv` shebangs, permissions, slug validation, SSH lock/unlock, `io.modelcontextprotocol/ui` gating). |
 | 2026-12-06 | `chief` | Amended Charter invariants & dispatched `PR-01` | Added Invariants 9–11 & atomic/IPC/duration hardening (`Vault.store`/`Manifest.save` atomic writes, strict `parse_duration`, `SocketServer`/`SocketClient` timeouts & live-socket probe, `authenticated_request` origin-pinning/SSRF/redirect/size guards, `scrub_secrets` output redaction, `ssh_command` option-injection defense) and prepared `PR-01` execution. |
+| 2026-12-06 | `chief` | Completed `prog-mcp-apps` | All stacked PRs graduated after Round 1 `APPROVED` Cold-Firewall Audits (`PR-01` #1 `20c0bfd`, `PR-02` #2 `0a81524`, `PR-03` #3 `ab66218`). |
