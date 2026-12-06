@@ -20,7 +20,7 @@ charter:
     -v
   charter_locked: true
   charter_hash: b4460d91d149b5e3bac62b93b3b909b036beb6d2ca3eb5e73413d08e6da1d631
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-06T20:16:34.795986Z'
 github_pr: 1
 work_orders:
@@ -124,3 +124,18 @@ PR-01 is decomposed into four sequential, single-writer Work Orders stacked on `
 4. **`WO-01.4` (`wo4-packaging-and-venv-hygiene`)** finalizes `pyproject.toml`, `.gitignore`, and `.venv` entrypoint hygiene before Step 6A Cold-Firewall Audit.
 
 ## 4. Outcome & Session Log
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-01` / `pr-01-hardening-and-backend` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-06
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`c40d4d9e0897`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-01.1 | COMPLETED | 1 | `16e65cbe1449` |
+| WO-01.2 | COMPLETED | 1 | `6be4dfc06fcf` |
+| WO-01.3 | COMPLETED | 1 | `42787cd9fb30` |
+| WO-01.4 | COMPLETED | 1 | `f91b70b5eda3` |
+<!-- pa:graduation-summary end -->

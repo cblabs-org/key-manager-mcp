@@ -1,6 +1,6 @@
 # Principal Architect Memory
 
-<!-- Last updated: 2026-12-06T19:50:15Z -->
+<!-- Last updated: 2026-12-06 -->
 <!-- memory_mode: builtin -->
 
 ## Active Programs
@@ -21,6 +21,7 @@
 
 | Project | Completed | Modules | Key Outcome |
 |---|---|---|---|
+| [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | 2026-12-06 | key_manager/**, tests/**, pyproject.toml, .gitignore | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend |
 
 ## Older Projects
 

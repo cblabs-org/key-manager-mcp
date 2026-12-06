@@ -7,3 +7,27 @@
 | `PR-01` | `key_manager/**`, `tests/**`, `pyproject.toml`, `.gitignore` | Hardening, rate limiting, audit log, SSH lifecycle, `ui://` resources & `km_app_*` tools |
 | `PR-02` | `ui/**`, `key_manager/ui_dist/**`, `key_manager/ui_assets.py`, `tests/**` | Vite single-file MCP Apps (`vault.html`, `unlock-card.html`) & CSP verification |
 | `PR-03` | `plugin/**`, `scripts/**`, `README.md`, `tests/test_plugin_manifest.py` | Antigravity plugin bundle (`key-manager_vault`), `install_plugin.py` migration, docs |
+
+## key_manager/**
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
+
+## tests/**
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
+
+## pyproject.toml
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
+
+## .gitignore
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |

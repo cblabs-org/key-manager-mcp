@@ -18,7 +18,7 @@ prs:
   - .gitignore
   required_skills:
   - mcp-app-development
-  status: PLANNED
+  status: GRADUATED
   github_pr: null
 - id: PR-02
   slug: pr-02-mcp-app-ui
