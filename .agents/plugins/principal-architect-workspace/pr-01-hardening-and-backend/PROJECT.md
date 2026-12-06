@@ -50,9 +50,9 @@ work_orders:
   slug: wo4-packaging-and-venv-hygiene
   title: Packaging Config (pyproject.toml, .gitignore) & .venv Entrypoint Hygiene
   complexity: mechanical
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: f91b70b5eda371ab466ac493756d5fd45894151a
 ---
 
 # PR-01 — Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend
