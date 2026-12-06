@@ -4,7 +4,7 @@ wo_id: WO-02.2
 pr_id: PR-02
 title: Implement Full Vault Console MCP App (ui://key-manager/vault.html)
 complexity: architect
-status: PENDING
+status: COMPLETED
 allowed_files:
 - ui/vault.html
 - ui/src/vault/**
@@ -29,7 +29,28 @@ verification_command: cd ui && npx tsc --noEmit && npm test && npm run build
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 4286616a34afa096acb18122057af613807826088a8b805b4c0b30a4c321e553
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_a47331083a33
+  commit_sha: 91174a6bafe018b5512639d8fc2f6e8a7b25623f
+  files_modified:
+  - key_manager/ui_dist/vault.html
+  - ui/src/styles/vault.css
+  - ui/src/vault/audit-table.ts
+  - ui/src/vault/cards.ts
+  - ui/src/vault/dialogs.ts
+  - ui/src/vault/main.ts
+  - ui/src/vault/state.test.ts
+  - ui/src/vault/state.ts
+  - ui/src/vault/ttl-picker.ts
+  - ui/vault.html
+  verification_summary: 'cd ui && npx tsc --noEmit && npm test && npm run build: ✓
+    built in 246ms'
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-02.2 — Implement Full Vault Console MCP App (`ui://key-manager/vault.html`)

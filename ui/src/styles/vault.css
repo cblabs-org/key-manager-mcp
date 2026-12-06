@@ -1,0 +1,648 @@
+/* Vault Console MCP App Layout & Component Styles */
+
+.vault-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Header */
+.vault-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding-block-end: 10px;
+  border-block-end: 1px solid var(--color-border-secondary);
+}
+
+.vault-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-inline-size: 0;
+}
+
+.vault-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.vault-loading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.vault-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Accessible Tablist */
+.vault-tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  border-block-end: 1px solid var(--color-border-secondary);
+}
+
+.vault-tab {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 38px;
+  padding: 8px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vault-tab:hover {
+  color: var(--color-text-primary);
+  background: var(--color-background-secondary);
+}
+
+.vault-tab[aria-selected="true"] {
+  color: var(--color-text-primary);
+}
+
+/* Non-color shape indicator (visible in Forced Colors Mode) */
+.vault-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--color-ring-primary);
+}
+
+.vault-tab-count {
+  padding: 1px 6px;
+  border-radius: var(--km-radius-full);
+  background: var(--color-background-tertiary);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.vault-panel[hidden] {
+  display: none;
+}
+
+.vault-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Search & Filter Toolbar */
+.vault-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vault-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vault-search-field {
+  flex: 1 1 220px;
+  min-inline-size: 0;
+}
+
+.vault-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.vault-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 30px;
+  padding: 4px 10px;
+  border-radius: var(--km-radius-full);
+  border: 1px solid var(--color-border-secondary);
+  background: var(--color-background-secondary);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.vault-pill:hover {
+  background: var(--color-background-tertiary);
+  color: var(--color-text-primary);
+}
+
+.vault-pill[aria-pressed="true"] {
+  background: var(--color-background-info);
+  border-color: var(--color-border-info);
+  color: var(--color-text-info);
+  box-shadow: inset 0 0 0 1px var(--color-border-info);
+}
+
+/* Service Cards Grid */
+.vault-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.vault-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  container-type: inline-size;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.vault-card[data-focused="true"] {
+  border-color: var(--color-ring-primary);
+  box-shadow: 0 0 0 2px var(--color-ring-primary);
+}
+
+.vault-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vault-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.vault-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.vault-card-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.vault-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.vault-meta dt {
+  color: var(--color-text-tertiary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.vault-meta dd {
+  margin: 0;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.vault-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--color-background-tertiary);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* Unlocked TTL Block */
+.vault-ttl-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--km-radius-md);
+  background: var(--color-background-primary);
+  border: 1px solid var(--color-border-secondary);
+}
+
+.vault-ttl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.vault-ttl-label {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.vault-ttl-value {
+  font-weight: 600;
+}
+
+.vault-ttl-value[data-urgency="ok"] {
+  color: var(--color-text-success);
+}
+
+.vault-ttl-value[data-urgency="warning"] {
+  color: var(--color-text-warning);
+}
+
+.vault-ttl-value[data-urgency="danger"],
+.vault-ttl-value[data-urgency="expired"] {
+  color: var(--color-text-danger);
+}
+
+/* OAuth Command Box */
+.vault-oauth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--km-radius-md);
+  background: var(--color-background-primary);
+  border: 1px solid var(--color-border-secondary);
+}
+
+.vault-oauth-cmd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* Card Action Rows */
+.vault-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.vault-card-aux-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--color-border-secondary);
+}
+
+/* Inline Unlock / Extend TTL Drawer */
+.vault-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--km-radius-md);
+  border: 1px solid var(--color-border-secondary);
+  background: var(--color-background-primary);
+}
+
+.vault-drawer-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.vault-drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Password Input + Toggle Button */
+.vault-password-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.vault-password-row .km-input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.vault-ttl-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vault-ttl-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vault-ttl-picker-row .km-select {
+  flex: 1 1 130px;
+}
+
+.vault-ttl-picker-row .km-input {
+  flex: 1 1 110px;
+}
+
+/* Empty State */
+.vault-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 20px;
+  border-radius: var(--km-radius-lg);
+  border: 1px dashed var(--color-border-primary);
+  background: var(--color-background-secondary);
+}
+
+.vault-empty-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.vault-empty-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+/* Audit Log Controls & Responsive Table */
+.audit-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.audit-filter-select {
+  flex: 0 1 200px;
+  min-inline-size: 150px;
+}
+
+.audit-filter-search {
+  flex: 1 1 200px;
+  min-inline-size: 0;
+}
+
+.audit-count {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  margin-inline-start: auto;
+  align-self: center;
+}
+
+.audit-table-wrapper {
+  container-type: inline-size;
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(540px, 70vh);
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--km-radius-lg);
+  background: var(--color-background-secondary);
+}
+
+.audit-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+  text-align: start;
+}
+
+.audit-table th,
+.audit-table td {
+  padding: 8px 10px;
+  border-block-end: 1px solid var(--color-border-secondary);
+  vertical-align: top;
+}
+
+.audit-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--color-background-tertiary);
+}
+
+.audit-table thead th {
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.audit-table tbody tr:hover {
+  background: var(--color-background-primary);
+}
+
+.audit-table tbody th {
+  font-weight: 600;
+  text-align: start;
+  white-space: nowrap;
+}
+
+.audit-target-cell {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.audit-detail-cell {
+  overflow-wrap: anywhere;
+  color: var(--color-text-secondary);
+}
+
+@container (width < 560px) {
+  .audit-table,
+  .audit-table thead,
+  .audit-table tbody,
+  .audit-table tr,
+  .audit-table th,
+  .audit-table td {
+    display: block;
+  }
+
+  .audit-table thead {
+    display: none;
+  }
+
+  .audit-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .audit-table tbody tr {
+    border: 1px solid var(--color-border-secondary);
+    border-radius: var(--km-radius-md);
+    background: var(--color-background-primary);
+    overflow: hidden;
+  }
+
+  .audit-table tbody th[scope="row"] {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: var(--color-background-tertiary);
+    border-block-end: 1px solid var(--color-border-secondary);
+  }
+
+  .audit-table tbody td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    border-block-end: 1px solid var(--color-border-secondary);
+  }
+
+  .audit-table tbody td:last-child {
+    border-block-end: 0;
+  }
+
+  .audit-table tbody td::before {
+    content: attr(data-label);
+    font-weight: 600;
+    color: var(--color-text-secondary);
+    flex-shrink: 0;
+  }
+}
+
+/* Dialog Form Layout */
+.vault-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.vault-form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.vault-fieldset {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--km-radius-md);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vault-fieldset[hidden] {
+  display: none;
+}
+
+.vault-fieldset legend {
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.vault-type-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.vault-type-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 2px solid var(--color-border-secondary);
+  border-radius: var(--km-radius-md);
+  background: var(--color-background-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.vault-type-card:has(> input:checked) {
+  border-color: var(--color-ring-primary);
+  background: var(--color-background-info);
+  color: var(--color-text-info);
+}
+
+.vault-type-card input {
+  margin: 0;
+  accent-color: var(--color-ring-primary);
+}
+
+.vault-section-group[hidden] {
+  display: none;
+}
+
+.vault-section-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (max-width: 440px) {
+  .km-app--vault {
+    padding: 12px;
+  }
+
+  .vault-type-options {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (forced-colors: active) {
+  .vault-pill[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+  }
+
+  .vault-tab[aria-selected="true"]::after {
+    border-block-end-color: Highlight;
+  }
+
+  .vault-card[data-focused="true"] {
+    outline: 2px solid Highlight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vault-card {
+    transition-duration: 0.01ms !important;
+  }
+}
