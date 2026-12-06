@@ -4,7 +4,7 @@ wo_id: WO-02.3
 pr_id: PR-02
 title: Implement Inline Chat Unlock Card MCP App (ui://key-manager/unlock-card.html)
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - ui/unlock-card.html
 - ui/src/unlock-card/**
@@ -29,7 +29,25 @@ verification_command: cd ui && npx tsc --noEmit && npm test && npm run build
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 8a4889d7397c7fa2cd8da431f2e06671126145b6091987a96a3a24233230e94e
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_feb8ece19834
+  commit_sha: d0d1a18f8ab2c8b022290ab06cd8dc5b2e127a47
+  files_modified:
+  - key_manager/ui_dist/unlock-card.html
+  - ui/src/styles/unlock-card.css
+  - ui/src/unlock-card/controls.ts
+  - ui/src/unlock-card/main.ts
+  - ui/src/unlock-card/state.test.ts
+  - ui/src/unlock-card/state.ts
+  - ui/src/unlock-card/views.ts
+  verification_summary: 'cd ui && npx tsc --noEmit && npm test && npm run build: ✓
+    built in 265ms'
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-02.3 — Implement Inline Chat Unlock Card MCP App (`ui://key-manager/unlock-card.html`)

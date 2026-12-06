@@ -1,0 +1,1222 @@
+import { clearElement, el } from "../shared/dom";
+import {
+  computeProgressRatio,
+  computeRemainingSeconds,
+  formatCountdown,
+  getTtlUrgency,
+} from "../shared/ttl";
+import {
+  isValidServiceName,
+  type AddServiceInput,
+  type ImportSecretInput,
+  type ServiceType,
+} from "../shared/types";
+import {
+  createMetadataList,
+  createPasswordField,
+  createServiceHeader,
+  createStatusFeedback,
+  createTextField,
+  createTtlField,
+  performCopyWithFeedback,
+} from "./controls";
+import {
+  buildLockedCliCommand,
+  buildUnknownCliHint,
+  getCooldownRemainingSeconds,
+  resolveEffectiveTtl,
+  validateImportAndUnlockForm,
+  validateUnknownRegisterForm,
+  validateUnlockCredentialsForm,
+  type UnknownServiceDraft,
+  type UnlockCardState,
+} from "./state";
+
+export interface UnlockCardCallbacks {
+  onTtlChange: (ttlPreset: string, customTtl: string) => void;
+  onUnlock: (password: string, ttl: string) => Promise<void>;
+  onImportAndUnlock: (input: ImportSecretInput) => Promise<void>;
+  onRefreshStatus: () => Promise<void>;
+  onContinueInChat: () => Promise<void>;
+  onToggleExtend: () => void;
+  onExtendTtlChange: (ttlPreset: string, customTtl: string) => void;
+  onExtendTtl: (password: string, ttl: string) => Promise<void>;
+  onDraftChange: (patch: Partial<UnknownServiceDraft>) => void;
+  onRegisterService: (input: AddServiceInput) => Promise<void>;
+}
+
+function renderCooldownErrorBanner(
+  errorText: string | null,
+  cooldownSec: number,
+): HTMLElement | null {
+  if (!errorText && cooldownSec <= 0) {
+    return null;
+  }
+  return el(
+    "div",
+    {
+      className: "km-banner km-banner--danger",
+      role: "alert",
+    },
+    el("span", null, errorText ?? "Too many failed attempts."),
+    el(
+      "span",
+      {
+        className: "km-mono uc-cooldown-pill",
+        dataset: { ucCooldown: "true" },
+        hidden: cooldownSec <= 0,
+      },
+      cooldownSec > 0 ? `Retry in ${cooldownSec}s` : "",
+    ),
+  );
+}
+
+function renderLoadingView(
+  root: HTMLElement,
+  state: Extract<UnlockCardState, { kind: "loading" }>,
+): void {
+  const heading = state.serviceHint
+    ? `Preparing ${state.serviceHint}`
+    : "Key Manager Unlock";
+  const detail = state.serviceHint
+    ? `Checking credential '${state.serviceHint}'...`
+    : "Waiting for unlock request...";
+
+  root.appendChild(
+    el(
+      "section",
+      { className: "km-card uc-card uc-loading", ariaBusy: "true" },
+      el(
+        "header",
+        { className: "uc-header" },
+        el("h1", { className: "uc-title" }, heading),
+        el("span", { className: "badge" }, "Loading"),
+      ),
+      el("p", { className: "km-hint uc-loading-text" }, detail),
+      el("progress", {
+        className: "uc-progress",
+        ariaLabel: detail,
+      }),
+      el(
+        "div",
+        { className: "uc-skeleton-group", ariaHidden: "true" },
+        el("div", { className: "uc-skeleton-line uc-skeleton-line--wide" }),
+        el("div", { className: "uc-skeleton-line uc-skeleton-line--short" }),
+      ),
+    ),
+  );
+}
+
+function renderCancelledView(
+  root: HTMLElement,
+  state: Extract<UnlockCardState, { kind: "cancelled" }>,
+): void {
+  const message = state.reason
+    ? `Unlock request cancelled: ${state.reason}`
+    : "Unlock request cancelled.";
+
+  root.appendChild(
+    el(
+      "section",
+      { className: "km-card uc-card" },
+      el(
+        "header",
+        { className: "uc-header" },
+        el("h1", { className: "uc-title" }, "Key Manager Unlock"),
+        el("span", { className: "badge badge-warning" }, "Cancelled"),
+      ),
+      el(
+        "div",
+        { className: "km-banner km-banner--warning", role: "status" },
+        el("span", null, message),
+      ),
+    ),
+  );
+}
+
+function renderErrorView(
+  root: HTMLElement,
+  state: Extract<UnlockCardState, { kind: "error" }>,
+): void {
+  root.appendChild(
+    el(
+      "section",
+      { className: "km-card uc-card" },
+      el(
+        "header",
+        { className: "uc-header" },
+        el("h1", { className: "uc-title" }, "Unlock Error"),
+        el("span", { className: "badge badge-danger" }, "Error"),
+      ),
+      el(
+        "div",
+        { className: "km-banner km-banner--danger", role: "alert" },
+        el("span", null, state.error),
+      ),
+    ),
+  );
+}
+
+function renderLockedOAuthBody(
+  state: Extract<UnlockCardState, { kind: "locked" }>,
+  callbacks: UnlockCardCallbacks,
+): HTMLElement[] {
+  const { entry } = state;
+  const feedback = createStatusFeedback();
+  const unlockCmd =
+    entry.unlock_command || buildLockedCliCommand(entry, state.requestedTtl);
+
+  const cmdBox = el(
+    "div",
+    { className: "uc-oauth-box" },
+    el("span", { className: "km-label" }, "Run external auth command"),
+    el("code", { className: "uc-oauth-cmd" }, unlockCmd),
+  );
+
+  const copyBtn = el(
+    "button",
+    { type: "button", className: "btn btn-primary" },
+    "Copy Unlock Command",
+  );
+  copyBtn.addEventListener("click", () => {
+    void performCopyWithFeedback(unlockCmd, feedback, "Copied unlock command");
+  });
+
+  const refreshBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn",
+      disabled: state.busy,
+    },
+    state.busy ? "Refreshing..." : "Refresh Status",
+  );
+  refreshBtn.addEventListener("click", () => {
+    void callbacks.onRefreshStatus();
+  });
+
+  return [
+    cmdBox,
+    el("div", { className: "uc-actions" }, copyBtn, refreshBtn),
+    feedback.element,
+  ];
+}
+
+function renderLockedImportBody(
+  state: Extract<UnlockCardState, { kind: "locked" }>,
+  callbacks: UnlockCardCallbacks,
+): HTMLElement {
+  const { entry } = state;
+  const feedback = createStatusFeedback();
+
+  const secretField = createPasswordField({
+    id: "uc-import-secret",
+    name: "secret_value",
+    label: "Secret Value",
+    autocomplete: "off",
+    required: true,
+    autofocus: true,
+    placeholder: "Paste API key or token",
+  });
+
+  const pwField = createPasswordField({
+    id: "uc-import-password",
+    name: "vault_password",
+    label: "Vault Password",
+    autocomplete: "new-password",
+    required: true,
+    placeholder: "Encryption password",
+  });
+
+  const ttlField = createTtlField({
+    idPrefix: "uc-import",
+    label: "TTL",
+    ttlPreset: state.ttlPreset,
+    customTtl: state.customTtl,
+    onChange: callbacks.onTtlChange,
+  });
+
+  const submitBtn = el(
+    "button",
+    {
+      type: "submit",
+      className: "btn btn-primary",
+      disabled: state.busy,
+    },
+    state.busy ? "Importing..." : "Import & Unlock",
+  );
+
+  const copyCliBtn = el(
+    "button",
+    { type: "button", className: "btn" },
+    "Copy CLI",
+  );
+  copyCliBtn.addEventListener("click", () => {
+    const sel = ttlField.getSelection();
+    const eff = resolveEffectiveTtl(sel.ttlPreset, sel.customTtl);
+    const cmd = buildLockedCliCommand(
+      entry,
+      eff.valid ? eff.ttl : state.requestedTtl,
+    );
+    void performCopyWithFeedback(cmd, feedback, "Copied CLI command");
+  });
+
+  const form = el(
+    "form",
+    {
+      className: "uc-form",
+      noValidate: true,
+      ariaLabel: `Import and unlock ${entry.service}`,
+    },
+    el(
+      "p",
+      { className: "km-hint uc-inline-hint" },
+      "No encrypted vault file found yet. Save and unlock inline:",
+    ),
+    secretField.container,
+    el("div", { className: "uc-unlock-row" }, pwField.container, ttlField.container),
+    el("div", { className: "uc-actions" }, submitBtn, copyCliBtn),
+    feedback.element,
+  );
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const secretValue = secretField.readAndClear();
+    const vaultPassword = pwField.readAndClear();
+    const sel = ttlField.getSelection();
+
+    const validation = validateImportAndUnlockForm({
+      service: entry.service,
+      secretValue,
+      vaultPassword,
+      ttlPreset: sel.ttlPreset,
+      customTtl: sel.customTtl,
+    });
+
+    if (!validation.ok) {
+      secretField.setInvalid(validation.fieldErrors.secretValue ?? null);
+      pwField.setInvalid(validation.fieldErrors.vaultPassword ?? null);
+      ttlField.setInvalid(validation.fieldErrors.ttl ?? null);
+
+      if (validation.fieldErrors.secretValue) {
+        secretField.input.focus();
+      } else if (validation.fieldErrors.vaultPassword) {
+        pwField.input.focus();
+      } else if (validation.fieldErrors.ttl) {
+        (sel.ttlPreset === "custom"
+          ? ttlField.customInput
+          : ttlField.select
+        ).focus();
+      }
+      return;
+    }
+
+    void callbacks.onImportAndUnlock(validation.payload);
+  });
+
+  return form;
+}
+
+function renderLockedUnlockForm(
+  state: Extract<UnlockCardState, { kind: "locked" }>,
+  callbacks: UnlockCardCallbacks,
+  cooldownSec: number,
+): HTMLElement {
+  const { entry } = state;
+  const feedback = createStatusFeedback();
+  const pwLabel = entry.type === "ssh" ? "SSH Passphrase" : "Vault Password";
+
+  const pwField = createPasswordField({
+    id: "uc-unlock-password",
+    name: "password",
+    label: pwLabel,
+    autocomplete: "current-password",
+    required: true,
+    autofocus: true,
+    placeholder:
+      entry.type === "ssh" ? "Enter SSH key passphrase" : "Enter vault password",
+  });
+
+  const ttlField = createTtlField({
+    idPrefix: "uc-unlock",
+    label: "TTL",
+    ttlPreset: state.ttlPreset,
+    customTtl: state.customTtl,
+    onChange: callbacks.onTtlChange,
+  });
+
+  const submitBtn = el(
+    "button",
+    {
+      type: "submit",
+      className: "btn btn-primary",
+      disabled: state.busy || cooldownSec > 0,
+      dataset: { ucSubmitUnlock: "true" },
+    },
+    state.busy ? "Unlocking..." : "Unlock",
+  );
+
+  const copyCliBtn = el(
+    "button",
+    { type: "button", className: "btn" },
+    "Copy CLI",
+  );
+  copyCliBtn.addEventListener("click", () => {
+    const sel = ttlField.getSelection();
+    const eff = resolveEffectiveTtl(sel.ttlPreset, sel.customTtl);
+    const cmd = buildLockedCliCommand(
+      entry,
+      eff.valid ? eff.ttl : state.requestedTtl,
+    );
+    void performCopyWithFeedback(cmd, feedback, "Copied CLI command");
+  });
+
+  const form = el(
+    "form",
+    {
+      className: "uc-form",
+      noValidate: true,
+      ariaLabel: `Unlock ${entry.service}`,
+    },
+    el("div", { className: "uc-unlock-row" }, pwField.container, ttlField.container),
+    el("div", { className: "uc-actions" }, submitBtn, copyCliBtn),
+    feedback.element,
+  );
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const password = pwField.readAndClear();
+    const sel = ttlField.getSelection();
+
+    const validation = validateUnlockCredentialsForm({
+      password,
+      ttlPreset: sel.ttlPreset,
+      customTtl: sel.customTtl,
+      passwordLabel: pwLabel,
+    });
+
+    if (!validation.ok) {
+      pwField.setInvalid(validation.fieldErrors.password ?? null);
+      ttlField.setInvalid(validation.fieldErrors.ttl ?? null);
+
+      if (validation.fieldErrors.password) {
+        pwField.input.focus();
+      } else if (validation.fieldErrors.ttl) {
+        (sel.ttlPreset === "custom"
+          ? ttlField.customInput
+          : ttlField.select
+        ).focus();
+      }
+      return;
+    }
+
+    void callbacks.onUnlock(validation.payload.password, validation.payload.ttl);
+  });
+
+  return form;
+}
+
+function renderLockedView(
+  root: HTMLElement,
+  state: Extract<UnlockCardState, { kind: "locked" }>,
+  callbacks: UnlockCardCallbacks,
+  nowMs: number,
+): void {
+  const { entry } = state;
+  const cooldownSec = getCooldownRemainingSeconds(state.cooldownUntilMs, nowMs);
+
+  const noticeBanner = state.statusNotice
+    ? el(
+        "div",
+        { className: "km-banner km-banner--info", role: "status" },
+        el("span", null, state.statusNotice),
+      )
+    : null;
+
+  const errorBanner = renderCooldownErrorBanner(state.inlineError, cooldownSec);
+
+  const bodyNodes: Array<HTMLElement | null> = [
+    createServiceHeader(entry),
+    createMetadataList(entry),
+    noticeBanner,
+    errorBanner,
+  ];
+
+  if (entry.type === "oauth") {
+    bodyNodes.push(...renderLockedOAuthBody(state, callbacks));
+  } else if (entry.type === "secret" && !entry.has_vault_file) {
+    bodyNodes.push(renderLockedImportBody(state, callbacks));
+  } else {
+    bodyNodes.push(renderLockedUnlockForm(state, callbacks, cooldownSec));
+  }
+
+  root.appendChild(
+    el("section", { className: "km-card uc-card" }, ...bodyNodes),
+  );
+}
+
+function renderUnlockedView(
+  root: HTMLElement,
+  state: Extract<UnlockCardState, { kind: "unlocked" }>,
+  canSendMessage: boolean,
+  callbacks: UnlockCardCallbacks,
+  nowMs: number,
+): void {
+  const { entry } = state;
+  const remaining = computeRemainingSeconds(entry.expires_at, nowMs);
+  const urgency = getTtlUrgency(remaining);
+  const ratio = computeProgressRatio(entry.loaded_at, entry.expires_at, nowMs);
+  const pct = Math.round(ratio * 100);
+  const cooldownSec = getCooldownRemainingSeconds(state.cooldownUntilMs, nowMs);
+
+  const confirmText = state.alreadyUnlocked
+    ? `Credential '${entry.service}' is already unlocked.`
+    : `Credential '${entry.service}' is unlocked.`;
+
+  const confirmBanner = el(
+    "div",
+    { className: "km-banner km-banner--success", role: "status" },
+    el("span", null, confirmText),
+  );
+
+  const ttlBox = el(
+    "div",
+    { className: "uc-ttl-box" },
+    el(
+      "div",
+      { className: "uc-ttl-header" },
+      el("span", { className: "uc-ttl-label" }, "Time remaining"),
+      el(
+        "span",
+        {
+          className: "uc-ttl-value km-mono",
+          dataset: { ucTtlValue: "true", urgency },
+        },
+        formatCountdown(remaining),
+      ),
+    ),
+    el(
+      "div",
+      {
+        className: "ttl-bar",
+        role: "progressbar",
+        ariaLabel: `${entry.service} remaining TTL`,
+        ariaValuemin: "0",
+        ariaValuemax: "100",
+        ariaValuenow: String(pct),
+        ariaValuetext: formatCountdown(remaining),
+        dataset: { ucTtlProgressbar: "true" },
+      },
+      el("div", {
+        className: "ttl-bar-fill",
+        style: { width: `${Math.round(ratio * 1000) / 10}%` },
+        dataset: { ucTtlBar: "true", urgency },
+      }),
+    ),
+  );
+
+  const actionButtons: HTMLElement[] = [];
+  if (canSendMessage) {
+    const continueBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-primary",
+        disabled: state.sendBusy,
+      },
+      state.sendBusy ? "Sending..." : "Continue in chat",
+    );
+    continueBtn.addEventListener("click", () => {
+      void callbacks.onContinueInChat();
+    });
+    actionButtons.push(continueBtn);
+  }
+
+  const errorBanner = renderCooldownErrorBanner(
+    state.inlineError,
+    state.extendOpen ? cooldownSec : 0,
+  );
+
+  let extendDrawer: HTMLElement | null = null;
+  if (entry.type !== "oauth") {
+    const extendToggleBtn = el(
+      "button",
+      {
+        type: "button",
+        className: canSendMessage ? "btn" : "btn btn-primary",
+        ariaExpanded: state.extendOpen ? "true" : "false",
+        ariaControls: "uc-extend-drawer",
+      },
+      "Extend TTL (Requires Password)",
+    );
+    extendToggleBtn.addEventListener("click", () => {
+      callbacks.onToggleExtend();
+    });
+    actionButtons.push(extendToggleBtn);
+
+    if (state.extendOpen) {
+      const pwLabel =
+        entry.type === "ssh" ? "SSH Passphrase" : "Vault Password";
+      const pwField = createPasswordField({
+        id: "uc-extend-password",
+        name: "extend_password",
+        label: pwLabel,
+        autocomplete: "current-password",
+        required: true,
+        autofocus: true,
+        placeholder:
+          entry.type === "ssh"
+            ? "Re-enter SSH passphrase"
+            : "Re-enter vault password",
+      });
+
+      const ttlField = createTtlField({
+        idPrefix: "uc-extend",
+        label: "New TTL",
+        ttlPreset: state.extendTtlPreset,
+        customTtl: state.extendCustomTtl,
+        onChange: callbacks.onExtendTtlChange,
+      });
+
+      const applyBtn = el(
+        "button",
+        {
+          type: "submit",
+          className: "btn btn-sm btn-primary",
+          disabled: state.busy || cooldownSec > 0,
+          dataset: { ucSubmitUnlock: "true" },
+        },
+        state.busy ? "Applying..." : "Apply TTL",
+      );
+
+      const cancelBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-sm",
+          disabled: state.busy,
+        },
+        "Cancel",
+      );
+      cancelBtn.addEventListener("click", () => {
+        pwField.clear();
+        callbacks.onToggleExtend();
+      });
+
+      const form = el(
+        "form",
+        {
+          id: "uc-extend-drawer",
+          className: "uc-extend-drawer",
+          noValidate: true,
+          ariaLabel: `Extend TTL for ${entry.service}`,
+        },
+        errorBanner,
+        el(
+          "div",
+          { className: "uc-unlock-row" },
+          pwField.container,
+          ttlField.container,
+        ),
+        el("div", { className: "uc-actions" }, applyBtn, cancelBtn),
+      );
+
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const password = pwField.readAndClear();
+        const sel = ttlField.getSelection();
+
+        const validation = validateUnlockCredentialsForm({
+          password,
+          ttlPreset: sel.ttlPreset,
+          customTtl: sel.customTtl,
+          passwordLabel: pwLabel,
+        });
+
+        if (!validation.ok) {
+          pwField.setInvalid(validation.fieldErrors.password ?? null);
+          ttlField.setInvalid(validation.fieldErrors.ttl ?? null);
+
+          if (validation.fieldErrors.password) {
+            pwField.input.focus();
+          } else if (validation.fieldErrors.ttl) {
+            (sel.ttlPreset === "custom"
+              ? ttlField.customInput
+              : ttlField.select
+            ).focus();
+          }
+          return;
+        }
+
+        void callbacks.onExtendTtl(
+          validation.payload.password,
+          validation.payload.ttl,
+        );
+      });
+
+      extendDrawer = form;
+    }
+  }
+
+  const noticeEl = state.statusNotice
+    ? el(
+        "p",
+        { className: "uc-status-feedback", role: "status" },
+        state.statusNotice,
+      )
+    : null;
+
+  root.appendChild(
+    el(
+      "section",
+      { className: "km-card uc-card" },
+      createServiceHeader(
+        entry,
+        el("span", { className: "badge badge-unlocked" }, "Unlocked"),
+      ),
+      confirmBanner,
+      ttlBox,
+      createMetadataList(entry),
+      actionButtons.length > 0
+        ? el("div", { className: "uc-actions" }, ...actionButtons)
+        : null,
+      !state.extendOpen ? errorBanner : null,
+      noticeEl,
+      extendDrawer,
+    ),
+  );
+}
+
+function renderUnknownView(
+  root: HTMLElement,
+  state: Extract<UnlockCardState, { kind: "unknown" }>,
+  callbacks: UnlockCardCallbacks,
+): void {
+  const { draft } = state;
+  const feedback = createStatusFeedback();
+
+  const headingEl = el(
+    "h1",
+    { id: "uc-unknown-title", className: "uc-title" },
+    `Register & Unlock ${draft.service.trim() || state.service}`,
+  );
+
+  const errorBanner = state.inlineError
+    ? el(
+        "div",
+        { className: "km-banner km-banner--danger", role: "alert" },
+        el("span", null, state.inlineError),
+      )
+    : null;
+
+  const serviceField = createTextField({
+    id: "uc-unknown-service",
+    name: "service",
+    label: "Service Name",
+    value: draft.service,
+    required: true,
+    pattern: "[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}",
+    mono: true,
+    identifier: true,
+    placeholder: "e.g. openai",
+    onInput: (val) => {
+      headingEl.textContent = `Register & Unlock ${val.trim() || state.service}`;
+      callbacks.onDraftChange({ service: val });
+    },
+    onBlurValidate: (val) => {
+      const trimmed = val.trim();
+      if (!trimmed) return "Service name is required.";
+      if (!isValidServiceName(trimmed)) {
+        return "Use 1-64 letters, digits, '.', '_', or '-', starting with a letter or digit.";
+      }
+      return null;
+    },
+  });
+
+  const ttlField = createTtlField({
+    idPrefix: "uc-unknown",
+    label: "TTL",
+    ttlPreset: draft.ttlPreset,
+    customTtl: draft.customTtl,
+    onChange: (ttlPreset, customTtl) => {
+      callbacks.onDraftChange({ ttlPreset, customTtl });
+    },
+  });
+
+  const descField = createTextField({
+    id: "uc-unknown-description",
+    name: "description",
+    label: "Description",
+    value: draft.description,
+    placeholder: "Short non-secret description",
+    onInput: (val) => callbacks.onDraftChange({ description: val }),
+  });
+
+  const envVarField = createTextField({
+    id: "uc-unknown-env-var",
+    name: "env_var",
+    label: "Env Var",
+    value: draft.envVar,
+    mono: true,
+    identifier: true,
+    placeholder: "e.g. OPENAI_API_KEY",
+    onInput: (val) => callbacks.onDraftChange({ envVar: val }),
+  });
+
+  const baseUrlField = createTextField({
+    id: "uc-unknown-base-url",
+    name: "base_url",
+    label: "Base URL",
+    value: draft.baseUrl,
+    mono: true,
+    identifier: true,
+    placeholder: "https://api.example.com",
+    onInput: (val) => callbacks.onDraftChange({ baseUrl: val }),
+  });
+
+  const authHeaderField = createTextField({
+    id: "uc-unknown-auth-header",
+    name: "auth_header",
+    label: "Auth Header",
+    value: draft.authHeader,
+    mono: true,
+    identifier: true,
+    placeholder: "Authorization",
+    onInput: (val) => callbacks.onDraftChange({ authHeader: val }),
+  });
+
+  const authPrefixField = createTextField({
+    id: "uc-unknown-auth-prefix",
+    name: "auth_prefix",
+    label: "Auth Prefix",
+    value: draft.authPrefix,
+    mono: true,
+    identifier: true,
+    placeholder: "Bearer ",
+    onInput: (val) => callbacks.onDraftChange({ authPrefix: val }),
+  });
+
+  const secretField = createPasswordField({
+    id: "uc-unknown-secret-value",
+    name: "secret_value",
+    label: "Secret Value",
+    autocomplete: "off",
+    required: draft.unlockImmediately,
+    placeholder: "Paste API key or secret",
+  });
+
+  const vaultPwField = createPasswordField({
+    id: "uc-unknown-vault-password",
+    name: "vault_password",
+    label: "Vault Password",
+    autocomplete: "new-password",
+    required: draft.unlockImmediately,
+    placeholder: "Password to encrypt vault",
+  });
+
+  const unlockNowCheckbox = el("input", {
+    id: "uc-unknown-unlock-now",
+    name: "unlock_immediately",
+    type: "checkbox",
+    checked: draft.unlockImmediately,
+  });
+
+  const keyPathField = createTextField({
+    id: "uc-unknown-key-path",
+    name: "key_path",
+    label: "SSH Key Path",
+    value: draft.keyPath,
+    mono: true,
+    identifier: true,
+    placeholder: "~/.ssh/id_ed25519",
+    onInput: (val) => callbacks.onDraftChange({ keyPath: val }),
+  });
+
+  const sshHostField = createTextField({
+    id: "uc-unknown-ssh-host",
+    name: "ssh_host",
+    label: "SSH Host",
+    value: draft.sshHost,
+    mono: true,
+    identifier: true,
+    placeholder: "prod-box",
+    onInput: (val) => callbacks.onDraftChange({ sshHost: val }),
+  });
+
+  const unlockCmdField = createTextField({
+    id: "uc-unknown-unlock-cmd",
+    name: "unlock_command",
+    label: "Unlock Command",
+    value: draft.unlockCommand,
+    mono: true,
+    identifier: true,
+    placeholder: "gcloud auth application-default login",
+    onInput: (val) => callbacks.onDraftChange({ unlockCommand: val }),
+  });
+
+  const httpDetails = el(
+    "details",
+    { className: "uc-details", open: Boolean(draft.baseUrl) },
+    el("summary", null, "HTTP API options (optional)"),
+    el(
+      "div",
+      { className: "uc-details-body" },
+      baseUrlField.container,
+      el(
+        "div",
+        { className: "uc-field-pair" },
+        authHeaderField.container,
+        authPrefixField.container,
+      ),
+    ),
+  );
+
+  const secretGroup = el(
+    "div",
+    {
+      className: "uc-type-section",
+      hidden: draft.type !== "secret",
+    },
+    envVarField.container,
+    el(
+      "div",
+      { className: "uc-field-pair" },
+      secretField.container,
+      vaultPwField.container,
+    ),
+    el(
+      "label",
+      { className: "km-checkbox-row", htmlFor: "uc-unknown-unlock-now" },
+      unlockNowCheckbox,
+      "Unlock immediately",
+    ),
+    httpDetails,
+  );
+
+  const sshGroup = el(
+    "div",
+    {
+      className: "uc-type-section",
+      hidden: draft.type !== "ssh",
+    },
+    el(
+      "div",
+      { className: "uc-field-pair" },
+      keyPathField.container,
+      sshHostField.container,
+    ),
+  );
+
+  const oauthGroup = el(
+    "div",
+    {
+      className: "uc-type-section",
+      hidden: draft.type !== "oauth",
+    },
+    unlockCmdField.container,
+  );
+
+  const submitBtn = el(
+    "button",
+    {
+      type: "submit",
+      className: "btn btn-primary",
+      disabled: state.busy,
+    },
+    state.busy
+      ? "Saving..."
+      : draft.type === "secret" && draft.unlockImmediately
+        ? "Register & Unlock"
+        : "Register Service",
+  );
+
+  const syncUnknownTypeUI = (selectedType: ServiceType, unlockNow: boolean): void => {
+    secretGroup.hidden = selectedType !== "secret";
+    sshGroup.hidden = selectedType !== "ssh";
+    oauthGroup.hidden = selectedType !== "oauth";
+    secretField.input.required = selectedType === "secret" && unlockNow;
+    vaultPwField.input.required = selectedType === "secret" && unlockNow;
+    if (!state.busy) {
+      submitBtn.textContent =
+        selectedType === "secret" && unlockNow
+          ? "Register & Unlock"
+          : "Register Service";
+    }
+  };
+
+  let currentType: ServiceType = draft.type;
+  const typeOptions: ReadonlyArray<{ value: ServiceType; label: string }> = [
+    { value: "secret", label: "Secret" },
+    { value: "ssh", label: "SSH" },
+    { value: "oauth", label: "OAuth" },
+  ];
+
+  const typeFieldset = el(
+    "fieldset",
+    { className: "uc-type-fieldset" },
+    el("legend", null, "Type"),
+    el(
+      "div",
+      { className: "uc-type-options" },
+      ...typeOptions.map((opt) => {
+        const radio = el("input", {
+          type: "radio",
+          name: "service_type",
+          value: opt.value,
+          checked: currentType === opt.value,
+        });
+        radio.addEventListener("change", () => {
+          if (!radio.checked) return;
+          currentType = opt.value;
+          callbacks.onDraftChange({ type: currentType });
+          syncUnknownTypeUI(currentType, unlockNowCheckbox.checked);
+        });
+        return el("label", { className: "uc-type-card" }, radio, opt.label);
+      }),
+    ),
+  );
+
+  unlockNowCheckbox.addEventListener("change", () => {
+    const checked = unlockNowCheckbox.checked;
+    callbacks.onDraftChange({ unlockImmediately: checked });
+    syncUnknownTypeUI(currentType, checked);
+  });
+
+  const copyCliBtn = el(
+    "button",
+    { type: "button", className: "btn" },
+    "Copy CLI",
+  );
+  copyCliBtn.addEventListener("click", () => {
+    const sel = ttlField.getSelection();
+    const cmd = buildUnknownCliHint(state.service, state.cliHint, {
+      ...draft,
+      service: serviceField.input.value,
+      type: currentType,
+      envVar: envVarField.input.value,
+      description: descField.input.value,
+      ttlPreset: sel.ttlPreset,
+      customTtl: sel.customTtl,
+    });
+    void performCopyWithFeedback(cmd, feedback, "Copied CLI hint");
+  });
+
+  const form = el(
+    "form",
+    {
+      className: "uc-form",
+      noValidate: true,
+      ariaLabelledby: "uc-unknown-title",
+    },
+    el(
+      "div",
+      { className: "uc-field-pair" },
+      serviceField.container,
+      ttlField.container,
+    ),
+    typeFieldset,
+    descField.container,
+    secretGroup,
+    sshGroup,
+    oauthGroup,
+    el("div", { className: "uc-actions" }, submitBtn, copyCliBtn),
+    feedback.element,
+  );
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const secretValue = secretField.readAndClear();
+    const vaultPassword = vaultPwField.readAndClear();
+    const sel = ttlField.getSelection();
+
+    const nextDraft: UnknownServiceDraft = {
+      service: serviceField.input.value,
+      type: currentType,
+      envVar: envVarField.input.value,
+      description: descField.input.value,
+      ttlPreset: sel.ttlPreset,
+      customTtl: sel.customTtl,
+      baseUrl: baseUrlField.input.value,
+      authHeader: authHeaderField.input.value,
+      authPrefix: authPrefixField.input.value,
+      keyPath: keyPathField.input.value,
+      sshHost: sshHostField.input.value,
+      unlockCommand: unlockCmdField.input.value,
+      unlockImmediately: unlockNowCheckbox.checked,
+    };
+
+    const validation = validateUnknownRegisterForm(nextDraft, {
+      secretValue,
+      vaultPassword,
+    });
+
+    if (!validation.ok) {
+      serviceField.setInvalid(validation.fieldErrors.service ?? null);
+      ttlField.setInvalid(validation.fieldErrors.ttl ?? null);
+      baseUrlField.setInvalid(validation.fieldErrors.baseUrl ?? null);
+      secretField.setInvalid(validation.fieldErrors.secretValue ?? null);
+      vaultPwField.setInvalid(validation.fieldErrors.vaultPassword ?? null);
+
+      if (validation.fieldErrors.service) {
+        serviceField.input.focus();
+      } else if (validation.fieldErrors.ttl) {
+        (sel.ttlPreset === "custom"
+          ? ttlField.customInput
+          : ttlField.select
+        ).focus();
+      } else if (validation.fieldErrors.secretValue) {
+        secretField.input.focus();
+      } else if (validation.fieldErrors.vaultPassword) {
+        vaultPwField.input.focus();
+      } else if (validation.fieldErrors.baseUrl) {
+        httpDetails.open = true;
+        baseUrlField.input.focus();
+      }
+      return;
+    }
+
+    void callbacks.onRegisterService(validation.payload);
+  });
+
+  const availableDetails =
+    state.available.length > 0
+      ? el(
+          "details",
+          { className: "uc-details" },
+          el(
+            "summary",
+            null,
+            `Available services (${state.available.length})`,
+          ),
+          el(
+            "ul",
+            { className: "uc-available-list", role: "list" },
+            ...state.available.map((name) =>
+              el("li", null, el("code", { className: "uc-code" }, name)),
+            ),
+          ),
+        )
+      : null;
+
+  root.appendChild(
+    el(
+      "section",
+      { className: "km-card uc-card" },
+      el(
+        "header",
+        { className: "uc-header" },
+        headingEl,
+        el("span", { className: "badge badge-warning" }, "Unknown"),
+      ),
+      errorBanner,
+      form,
+      availableDetails,
+    ),
+  );
+}
+
+/** Render the Unlock Card for the current state. */
+export function renderUnlockCard(
+  root: HTMLElement,
+  state: UnlockCardState,
+  canSendMessage: boolean,
+  callbacks: UnlockCardCallbacks,
+  nowMs: number = Date.now(),
+): void {
+  clearElement(root);
+
+  switch (state.kind) {
+    case "loading":
+      renderLoadingView(root, state);
+      break;
+    case "cancelled":
+      renderCancelledView(root, state);
+      break;
+    case "error":
+      renderErrorView(root, state);
+      break;
+    case "locked":
+      renderLockedView(root, state, callbacks, nowMs);
+      break;
+    case "unlocked":
+      renderUnlockedView(root, state, canSendMessage, callbacks, nowMs);
+      break;
+    case "unknown":
+      renderUnknownView(root, state, callbacks);
+      break;
+  }
+}
+
+/**
+ * Tick 1-second TTL countdowns, progress bars, and cooldown countdowns in place
+ * without re-rendering DOM nodes or interrupting active form inputs.
+ * Returns `true` when an unlocked TTL newly crossed zero and should resync once.
+ */
+export function tickUnlockCardDom(
+  root: HTMLElement,
+  state: UnlockCardState,
+  nowMs: number = Date.now(),
+): boolean {
+  let crossedZero = false;
+
+  if (state.kind === "unlocked") {
+    const remaining = computeRemainingSeconds(state.entry.expires_at, nowMs);
+    const urgency = getTtlUrgency(remaining);
+    const ratio = computeProgressRatio(
+      state.entry.loaded_at,
+      state.entry.expires_at,
+      nowMs,
+    );
+    const formatted = formatCountdown(remaining);
+
+    const ttlEl = root.querySelector<HTMLElement>("[data-uc-ttl-value]");
+    if (ttlEl) {
+      ttlEl.textContent = formatted;
+      ttlEl.dataset.urgency = urgency;
+    }
+
+    const barEl = root.querySelector<HTMLElement>("[data-uc-ttl-bar]");
+    if (barEl) {
+      barEl.style.width = `${Math.round(ratio * 1000) / 10}%`;
+      barEl.dataset.urgency = urgency;
+    }
+
+    const progressEl = root.querySelector<HTMLElement>(
+      "[data-uc-ttl-progressbar]",
+    );
+    if (progressEl) {
+      progressEl.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+      progressEl.setAttribute("aria-valuetext", formatted);
+    }
+
+    if (remaining <= 0 && state.entry.expires_at && !state.zeroCrossChecked) {
+      crossedZero = true;
+    }
+  }
+
+  if (state.kind === "locked" || state.kind === "unlocked") {
+    const cooldownSec = getCooldownRemainingSeconds(
+      state.cooldownUntilMs,
+      nowMs,
+    );
+    const cdEl = root.querySelector<HTMLElement>("[data-uc-cooldown]");
+    if (cdEl) {
+      if (cooldownSec > 0) {
+        cdEl.textContent = `Retry in ${cooldownSec}s`;
+        cdEl.hidden = false;
+      } else {
+        cdEl.textContent = "";
+        cdEl.hidden = true;
+      }
+    }
+
+    const submitBtn = root.querySelector<HTMLButtonElement>(
+      "[data-uc-submit-unlock]",
+    );
+    if (submitBtn) {
+      submitBtn.disabled = state.busy || cooldownSec > 0;
+    }
+  }
+
+  return crossedZero;
+}

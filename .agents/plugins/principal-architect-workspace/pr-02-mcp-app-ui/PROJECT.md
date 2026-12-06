@@ -46,9 +46,9 @@ work_orders:
   slug: wo3-unlock-card-app
   title: Implement Inline Chat Unlock Card MCP App (ui://key-manager/unlock-card.html)
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: d0d1a18f8ab2c8b022290ab06cd8dc5b2e127a47
 - id: WO-02.4
   slug: wo4-ui-assets-packaging-and-tests
   title: Finalize UI Asset Loader, Package Data Config, and Bundle/CSP Verification
