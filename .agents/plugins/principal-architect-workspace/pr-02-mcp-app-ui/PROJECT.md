@@ -26,7 +26,7 @@ charter:
   charter_hash: d67a165a8518e48c59bc643d1345aa6fa6bc35e74a7e297c9e1d4a8c88842e2c
 status: STAGED_FOR_AUDIT
 approved_at: '2026-12-06T21:10:12.878754Z'
-github_pr: null
+github_pr: 2
 work_orders:
 - id: WO-02.1
   slug: wo1-ui-scaffold-and-shared-sdk
