@@ -18,13 +18,15 @@ from pathlib import Path
 VAULT_RESOURCE_URI = "ui://key-manager/vault.html"
 UNLOCK_CARD_RESOURCE_URI = "ui://key-manager/unlock-card.html"
 UI_MIME_TYPE = "text/html;profile=mcp-app"
+ALLOWED_UI_FILES = frozenset({"vault.html", "unlock-card.html"})
 
 
 def _is_safe_filename(filename: str) -> bool:
-    """Return True if *filename* is a single, non-traversal path component."""
+    """Return True if *filename* is an allowlisted single-component UI bundle name."""
     return (
         isinstance(filename, str)
         and bool(filename)
+        and filename in ALLOWED_UI_FILES
         and filename not in (".", "..")
         and "/" not in filename
         and "\\" not in filename
@@ -34,7 +36,7 @@ def _is_safe_filename(filename: str) -> bool:
 
 def _fallback_html(filename: str) -> str:
     """Return a clean, zero-network diagnostic fallback HTML document."""
-    safe_name = html.escape(filename, quote=True)
+    safe_name = html.escape(str(filename), quote=True)
     return f"""<!doctype html>
 <html lang="en">
 <head>
