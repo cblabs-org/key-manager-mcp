@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from key_manager import cli
+from key_manager.manifest import Manifest, ServiceConfig, ServiceType
 
 
 @pytest.fixture
@@ -138,3 +139,77 @@ class TestCLISlugAndTTLValidation:
         with pytest.raises(SystemExit) as exc2:
             cli.cmd_generate(args_ttl)
         assert exc2.value.code == 1
+
+
+class TestCLILockSshHygiene:
+    """Ensure cmd_lock removes SSH keys from ssh-agent on lock and lock --all."""
+
+    def test_lock_single_ssh_service_calls_remove_ssh_key(
+        self, isolated_cli: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        key_path = isolated_cli.parent / "id_ed25519"
+        manifest = Manifest(path=isolated_cli / "manifest.yaml")
+        manifest.add_service(
+            ServiceConfig(
+                name="prod-ssh",
+                type=ServiceType.SSH,
+                key_path=str(key_path),
+            )
+        )
+        manifest.add_service(
+            ServiceConfig(
+                name="api-token",
+                type=ServiceType.SECRET,
+                vault_file="api-token.enc",
+            )
+        )
+        manifest.save()
+
+        class FakeClient:
+            def ping(self) -> bool:
+                return True
+
+            def unload_credential(self, service: str) -> dict:
+                return {"ok": True, "removed": True}
+
+        removed_keys: list[str | Path] = []
+        monkeypatch.setattr(cli, "_client", lambda: FakeClient())
+        monkeypatch.setattr(cli, "remove_ssh_key", lambda p: removed_keys.append(p) or True)
+
+        cli.cmd_lock(argparse.Namespace(service="prod-ssh", all=False))
+        assert removed_keys == [str(key_path)]
+
+        # Locking a non-SSH service does not call remove_ssh_key
+        cli.cmd_lock(argparse.Namespace(service="api-token", all=False))
+        assert removed_keys == [str(key_path)]
+
+    def test_lock_all_calls_remove_ssh_key_for_every_ssh_service(
+        self, isolated_cli: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        key1 = isolated_cli.parent / "k1_ed25519"
+        key2 = isolated_cli.parent / "k2_ed25519"
+        manifest = Manifest(path=isolated_cli / "manifest.yaml")
+        manifest.add_service(
+            ServiceConfig(name="ssh-one", type=ServiceType.SSH, key_path=str(key1))
+        )
+        manifest.add_service(
+            ServiceConfig(name="api-one", type=ServiceType.SECRET, vault_file="api-one.enc")
+        )
+        manifest.add_service(
+            ServiceConfig(name="ssh-two", type=ServiceType.SSH, key_path=str(key2))
+        )
+        manifest.save()
+
+        class FakeClient:
+            def ping(self) -> bool:
+                return True
+
+            def unload_all(self) -> dict:
+                return {"ok": True, "count": 3}
+
+        removed_keys: list[str | Path] = []
+        monkeypatch.setattr(cli, "_client", lambda: FakeClient())
+        monkeypatch.setattr(cli, "remove_ssh_key", lambda p: removed_keys.append(p) or True)
+
+        cli.cmd_lock(argparse.Namespace(service=None, all=True))
+        assert removed_keys == [str(key1), str(key2)]

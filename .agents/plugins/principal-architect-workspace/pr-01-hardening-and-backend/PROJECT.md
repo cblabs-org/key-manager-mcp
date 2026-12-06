@@ -35,9 +35,9 @@ work_orders:
   slug: wo2-audit-log-and-ssh-lifecycle
   title: AuditLog Ring Buffer & SSH Lock/Unlock Lifecycle
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: 6be4dfc06fcf579d65cd49af07f7f4fd92e20a67
 - id: WO-01.3
   slug: wo3-mcp-app-backend
   title: MCP App Backend (ui_assets.py, ui:// Resources, open_vault, Upgraded request_unlock

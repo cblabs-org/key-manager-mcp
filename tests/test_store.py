@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 
 from key_manager.store import (
+    AuditEvent,
+    AuditLog,
     DEFAULT_SOCKET_TIMEOUT,
     MAX_MESSAGE_BYTES,
     CredentialStore,
@@ -25,6 +27,8 @@ from key_manager.store import (
     UnlockRateLimiter,
     parse_duration,
     format_duration,
+    sanitize_command_target,
+    sanitize_http_target,
 )
 
 
@@ -485,3 +489,87 @@ class TestUnlockRateLimiter:
         assert limiter.record_failure("svc") == 60
         limiter.record_success("svc")
         assert limiter.check("svc") == 0
+
+
+class TestAuditLogAndSanitizers:
+    """Tests for AuditLog ring buffer and target-sanitization helpers."""
+
+    def test_sanitize_http_target_strips_secrets_host_and_query(self):
+        assert (
+            sanitize_http_target(
+                "get",
+                "https://user:supersecret@api.example.com:8443/v1/items?token=abc123#frag",
+            )
+            == "GET /v1/items"
+        )
+        assert sanitize_http_target("post", "/api/states?api_key=secret") == "POST /api/states"
+        assert sanitize_http_target("delete", "https://example.com") == "DELETE /"
+        assert sanitize_http_target("GET", "") == "GET /"
+
+    def test_sanitize_command_target_extracts_executable_only(self):
+        assert (
+            sanitize_command_target("curl -H 'Authorization: Bearer secret' https://api.test/x")
+            == "curl"
+        )
+        assert sanitize_command_target("/usr/local/bin/deploy --token=secret123 prod") == "/usr/local/bin/deploy"
+        assert sanitize_command_target("API_KEY=secret_val python app.py --arg") == "python"
+        assert sanitize_command_target('python "unclosed quote --secret') == "python"
+        assert sanitize_command_target("ONLY_ENV=secret_val") == ""
+        assert sanitize_command_target("   ") == ""
+
+    def test_audit_log_caps_at_100_and_returns_newest_first(self):
+        log = AuditLog()
+        assert log.maxlen == 100
+
+        for i in range(125):
+            ev = log.record(
+                service=f"svc-{i}",
+                tool="authenticated_request",
+                target=f"GET /item/{i}",
+                ok=(i % 2 == 0),
+                detail=f"HTTP {200 if i % 2 == 0 else 500}",
+            )
+            assert isinstance(ev, AuditEvent)
+
+        recent_all = log.recent()
+        assert len(recent_all) == 100
+        # Newest-first: index 0 is 124, index 99 is 25
+        assert recent_all[0]["service"] == "svc-124"
+        assert recent_all[0]["target"] == "GET /item/124"
+        assert recent_all[-1]["service"] == "svc-25"
+        assert set(recent_all[0].keys()) == {
+            "timestamp",
+            "service",
+            "tool",
+            "target",
+            "ok",
+            "detail",
+        }
+
+        recent_five = log.recent(limit=5)
+        assert [e["service"] for e in recent_five] == [
+            "svc-124",
+            "svc-123",
+            "svc-122",
+            "svc-121",
+            "svc-120",
+        ]
+        assert log.recent(limit=0) == []
+
+        log.clear()
+        assert log.recent() == []
+
+    def test_audit_log_thread_safe(self):
+        log = AuditLog(maxlen=100)
+
+        def worker(offset: int) -> None:
+            for i in range(30):
+                log.record("svc", "ssh_command", "uname", True, f"w{offset}-{i}")
+
+        threads = [threading.Thread(target=worker, args=(t,)) for t in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert len(log.recent(limit=200)) == 100

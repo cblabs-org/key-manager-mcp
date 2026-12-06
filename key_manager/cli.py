@@ -23,6 +23,7 @@ from key_manager.manifest import (
     ServiceType,
     validate_service_name,
 )
+from key_manager.ssh import remove_ssh_key
 from key_manager.store import SocketClient, parse_duration, format_duration
 from key_manager.vault import Vault
 
@@ -177,11 +178,12 @@ def _unlock_oauth(svc: ServiceConfig, ttl_seconds: int) -> None:
 
 def cmd_lock(args: argparse.Namespace) -> None:
     """Lock a credential — remove from memory."""
+    service: str | None = None
     if not args.all:
         if not args.service:
             print("❌ Specify a service name or use --all")
             sys.exit(1)
-        _validate_service(args.service)
+        service = _validate_service(args.service)
 
     client = _client()
 
@@ -190,18 +192,28 @@ def cmd_lock(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     if args.all:
+        manifest = _manifest()
         resp = client.unload_all()
         if resp.get("ok"):
+            for svc in manifest.list_services():
+                if svc.type == ServiceType.SSH and svc.key_path:
+                    remove_ssh_key(svc.key_path)
             print(f"🔒 All credentials locked ({resp.get('count', 0)} removed)")
         else:
             print(f"❌ {resp.get('error', 'unknown error')}")
     else:
-        resp = client.unload_credential(args.service)
+        assert service is not None
+        resp = client.unload_credential(service)
         if resp.get("ok"):
+            manifest = _manifest()
+            if service in manifest:
+                svc = manifest.get_service(service)
+                if svc.type == ServiceType.SSH and svc.key_path:
+                    remove_ssh_key(svc.key_path)
             if resp.get("removed"):
-                print(f"🔒 {args.service} locked")
+                print(f"🔒 {service} locked")
             else:
-                print(f"ℹ️  {args.service} was not unlocked")
+                print(f"ℹ️  {service} was not unlocked")
         else:
             print(f"❌ {resp.get('error', 'unknown error')}")
 

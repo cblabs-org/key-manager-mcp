@@ -14,16 +14,19 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections import deque
 import json
 import logging
 import math
 import os
 import re
+import shlex
 import socket
 import stat
 import struct
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -330,6 +333,104 @@ class UnlockRateLimiter:
         with self._lock:
             self._failures.pop(service, None)
             self._lockout_until.pop(service, None)
+
+
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def sanitize_http_target(method: str, url_or_path: str) -> str:
+    """Return '<METHOD> <path>' with query, fragment, userinfo, and host stripped."""
+    normalized_method = (method or "").strip().upper()
+    raw = (url_or_path or "").strip() if isinstance(url_or_path, str) else ""
+    parsed = urllib.parse.urlparse(raw)
+    path = parsed.path or "/"
+    return f"{normalized_method} {path}".strip()
+
+
+def sanitize_command_target(command: str) -> str:
+    """Extract only the executable token from a command string, never arguments or env values."""
+    if not isinstance(command, str):
+        return ""
+    stripped = command.strip()
+    if not stripped:
+        return ""
+    try:
+        tokens = shlex.split(stripped)
+    except ValueError:
+        tokens = stripped.split()
+    for token in tokens:
+        if _ENV_ASSIGNMENT_RE.match(token):
+            continue
+        return token
+    return ""
+
+
+@dataclass
+class AuditEvent:
+    """Single sanitized invocation record in the in-memory AuditLog."""
+
+    timestamp: str
+    service: str
+    tool: str
+    target: str
+    ok: bool
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize event to a JSON-safe dictionary."""
+        return {
+            "timestamp": self.timestamp,
+            "service": self.service,
+            "tool": self.tool,
+            "target": self.target,
+            "ok": self.ok,
+            "detail": self.detail,
+        }
+
+
+class AuditLog:
+    """Thread-safe bounded in-memory ring buffer of sanitized AuditEvents."""
+
+    def __init__(self, maxlen: int = 100) -> None:
+        if maxlen < 1:
+            raise ValueError("maxlen must be >= 1")
+        self.maxlen = maxlen
+        self._events: deque[AuditEvent] = deque(maxlen=maxlen)
+        self._lock = threading.Lock()
+
+    def record(
+        self,
+        service: str,
+        tool: str,
+        target: str,
+        ok: bool,
+        detail: str = "",
+    ) -> AuditEvent:
+        """Append a new AuditEvent and return it."""
+        event = AuditEvent(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            service=service,
+            tool=tool,
+            target=target,
+            ok=ok,
+            detail=detail,
+        )
+        with self._lock:
+            self._events.append(event)
+        return event
+
+    def recent(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Return up to `limit` serialized AuditEvents in newest-first order."""
+        if limit <= 0:
+            return []
+        with self._lock:
+            events = list(reversed(self._events))[:limit]
+        return [event.to_dict() for event in events]
+
+    def clear(self) -> None:
+        """Remove all recorded events."""
+        with self._lock:
+            self._events.clear()
 
 
 class SocketServer:
