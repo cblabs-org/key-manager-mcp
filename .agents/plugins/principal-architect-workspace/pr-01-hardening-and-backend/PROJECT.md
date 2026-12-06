@@ -22,7 +22,7 @@ charter:
   charter_hash: b4460d91d149b5e3bac62b93b3b909b036beb6d2ca3eb5e73413d08e6da1d631
 status: STAGED_FOR_AUDIT
 approved_at: '2026-12-06T20:16:34.795986Z'
-github_pr: null
+github_pr: 1
 work_orders:
 - id: WO-01.1
   slug: wo1-security-hardening
