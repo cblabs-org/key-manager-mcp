@@ -2,26 +2,27 @@
 schema_version: 1
 wo_id: WO-01.2
 pr_id: PR-01
-title: "AuditLog Ring Buffer & SSH Lock/Unlock Lifecycle"
+title: AuditLog Ring Buffer & SSH Lock/Unlock Lifecycle
 complexity: standard
 status: PENDING
 allowed_files:
-  - key_manager/store.py
-  - key_manager/ssh.py
-  - key_manager/cli.py
-  - tests/test_store.py
-  - tests/test_ssh.py
-  - tests/test_cli.py
+- key_manager/store.py
+- key_manager/ssh.py
+- key_manager/cli.py
+- tests/test_store.py
+- tests/test_ssh.py
+- tests/test_cli.py
 forbidden_files:
-  - key_manager/server.py
-  - key_manager/ui_assets.py
-  - pyproject.toml
-  - .gitignore
+- key_manager/server.py
+- key_manager/ui_assets.py
+- pyproject.toml
+- .gitignore
 required_skills: []
-verification_command: "/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v"
+verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+  -m pytest -v
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: null
+spec_hash: 65d25d5c31ed9c348d0100773dfceaf3796e98f3d61aa9e788ff42b96a542fed
 completion: null
 ---
 

@@ -2,20 +2,21 @@
 schema_version: 1
 wo_id: WO-01.4
 pr_id: PR-01
-title: "Packaging Config (pyproject.toml, .gitignore) & .venv Entrypoint Hygiene"
+title: Packaging Config (pyproject.toml, .gitignore) & .venv Entrypoint Hygiene
 complexity: mechanical
 status: PENDING
 allowed_files:
-  - pyproject.toml
-  - .gitignore
-  - tests/test_packaging.py
+- pyproject.toml
+- .gitignore
+- tests/test_packaging.py
 forbidden_files:
-  - key_manager/**
+- key_manager/**
 required_skills: []
-verification_command: "/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v"
+verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+  -m pytest -v
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: null
+spec_hash: 0ee3d314c84760030f6913c2d8fda70beb683823eecb99816c1ce2d193160300
 completion: null
 ---
 

@@ -20,8 +20,8 @@ charter:
     -v
   charter_locked: true
   charter_hash: b4460d91d149b5e3bac62b93b3b909b036beb6d2ca3eb5e73413d08e6da1d631
-status: PLANNED
-approved_at: null
+status: APPROVED
+approved_at: '2026-12-06T20:16:34.795986Z'
 github_pr: null
 work_orders:
 - id: WO-01.1
@@ -112,15 +112,15 @@ PR-01 is decomposed into four sequential, single-writer Work Orders stacked on `
 
 | WO-ID | Slug | Title | Complexity | Scope Summary |
 |---|---|---|---|---|
-| `WO-01.1` | `wo1-security-hardening` | Security & Filesystem Hardening (`0o700`/`0o600`, Slug Validation, `UnlockRateLimiter`) | `standard` | Enforce `0o700`/`0o600` permissions on vault/manifest/socket paths, add `validate_service_name` (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`) across `Vault`, `Manifest`, and `cli.py`, and add thread-safe `UnlockRateLimiter` (5 failures -> 60 s cooldown, reset on success) in `store.py` + unit tests. |
+| `WO-01.1` | `wo1-security-hardening` | Security & Filesystem Hardening (`0o700`/`0o600`, Slug Validation, `UnlockRateLimiter`) | `standard` | Enforce `0o700`/`0o600` permissions and atomic `os.replace()` writes (`Vault.store`, `Manifest.save`), add `validate_service_name` (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`) across `Vault`, `Manifest`, `SocketServer`, and `cli.py`, enforce strict full-match `parse_duration` (`ttl > 0`), harden `SocketServer`/`SocketClient` (5.0s timeouts, IPC payload validation, live-socket probe, 1 MB cap), and add thread-safe `UnlockRateLimiter` (5 failures -> 60 s cooldown, reset on success) in `store.py` + unit tests. |
 | `WO-01.2` | `wo2-audit-log-and-ssh-lifecycle` | `AuditLog` Ring Buffer & SSH Lock/Unlock Lifecycle | `standard` | Add `AuditEvent` & `AuditLog(maxlen=100)` with target sanitizers in `store.py`, create `key_manager/ssh.py` (`remove_ssh_key` via `ssh-add -d` + ephemeral `0o700` `SSH_ASKPASS` helper that passes passphrase via env var and cleans up in `finally`), wire `ssh-add -d` into `cli.py` `cmd_lock`, and add unit tests. |
-| `WO-01.3` | `wo3-mcp-app-backend` | MCP App Backend (`ui_assets.py`, `ui://` Resources, `open_vault`, Upgraded `request_unlock`/`credential_status`, Audit Wiring & `km_app_*` Tools) | `architect` | Create `key_manager/ui_assets.py`, register `ui://key-manager/vault.html` & `unlock-card.html`, add `open_vault`, upgrade `request_unlock` (`CallToolResult` + `structured_content`) & `credential_status`, wire `audit_log` into `authenticated_request`/`run_with_credential`/`ssh_command`, add `_require_ui_client(ctx)` and all 6 capability-gated `km_app_*` tools (always requiring password for TTL extension), and add full unit tests. |
+| `WO-01.3` | `wo3-mcp-app-backend` | MCP App Backend (`ui_assets.py`, `ui://` Resources, `open_vault`, Upgraded `request_unlock`/`credential_status`, Audit Wiring & `km_app_*` Tools) | `architect` | Create `key_manager/ui_assets.py`, register `ui://key-manager/vault.html` & `unlock-card.html`, add `open_vault`, upgrade `request_unlock` (`CallToolResult` + `structured_content`) & `credential_status`, harden `authenticated_request` (origin-pinning, no redirects, auth-header strip, method/timeout bounds, `<= 512 KiB` body cap), add `scrub_secrets` redaction across execution tools, harden `ssh_command` (`--` & host/timeout validation), wire `audit_log`, add `_require_ui_client(ctx)` and all 6 capability-gated `km_app_*` tools, and add full unit tests. |
 | `WO-01.4` | `wo4-packaging-and-venv-hygiene` | Packaging Config (`pyproject.toml`, `.gitignore`) & `.venv` Entrypoint Hygiene | `mechanical` | Add `[build-system]` and `[tool.setuptools.package-data]` (`ui_dist/*.html`) to `pyproject.toml`, add `ui/node_modules/` & `ui/dist-tmp/` to `.gitignore`, rebuild `.venv` entrypoints to remove stale `hermes/key-manager-mcp` shebangs while keeping `~/.local/bin/key-manager` valid, and add packaging/venv hygiene tests. |
 
 ### Execution Order & Dependencies
-1. **`WO-01.1` (`wo1-security-hardening`)** establishes `validate_service_name`, directory/file permission invariants (`0o700`/`0o600`), and `UnlockRateLimiter`.
+1. **`WO-01.1` (`wo1-security-hardening`)** establishes `validate_service_name`, directory/file permission invariants (`0o700`/`0o600`), atomic persistence, strict `parse_duration`, hardened `SocketServer`/`SocketClient`, and `UnlockRateLimiter`.
 2. **`WO-01.2` (`wo2-audit-log-and-ssh-lifecycle`)** builds `AuditLog` in `store.py` and the shared `key_manager/ssh.py` lifecycle helpers used by both `cli.py` and `server.py`.
-3. **`WO-01.3` (`wo3-mcp-app-backend`)** integrates `validate_service_name`, `UnlockRateLimiter`, `AuditLog`, and `key_manager/ssh.py` into `server.py` alongside `key_manager/ui_assets.py`, `ui://` resources, `open_vault`, upgraded `request_unlock`/`credential_status`, and all capability-gated `km_app_*` tools.
+3. **`WO-01.3` (`wo3-mcp-app-backend`)** integrates `validate_service_name`, `UnlockRateLimiter`, `AuditLog`, and `key_manager/ssh.py` into `server.py` alongside `authenticated_request` SSRF/header/redirect/size guards, `scrub_secrets` output redaction, `ssh_command` option-injection defense, `key_manager/ui_assets.py`, `ui://` resources, `open_vault`, upgraded `request_unlock`/`credential_status`, and all capability-gated `km_app_*` tools.
 4. **`WO-01.4` (`wo4-packaging-and-venv-hygiene`)** finalizes `pyproject.toml`, `.gitignore`, and `.venv` entrypoint hygiene before Step 6A Cold-Firewall Audit.
 
 ## 4. Outcome & Session Log
