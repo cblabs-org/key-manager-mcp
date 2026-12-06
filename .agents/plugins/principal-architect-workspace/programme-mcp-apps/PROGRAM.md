@@ -37,7 +37,7 @@ prs:
   required_skills:
   - mcp-app-development
   - modern-web-guidance
-  status: PLANNED
+  status: GRADUATED
   github_pr: null
 - id: PR-03
   slug: pr-03-antigravity-plugin

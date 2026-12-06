@@ -24,7 +24,7 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: d67a165a8518e48c59bc643d1345aa6fa6bc35e74a7e297c9e1d4a8c88842e2c
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-06T21:10:12.878754Z'
 github_pr: 2
 work_orders:
@@ -116,3 +116,18 @@ PR-02 is decomposed into four sequential single-writer Work Orders executed stri
 - **One-Way Secret Flow & Password-Required TTL Extension:** Password and secret inputs live only in transient DOM state, are cleared immediately upon submission, and extending an already-unlocked service always re-invokes `km_app_unlock` with password re-entry.
 
 ## 4. Outcome & Session Log
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-02` / `pr-02-mcp-app-ui` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-06
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`6c8c0a886b06`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-02.1 | COMPLETED | 1 | `1e9dfe56932a` |
+| WO-02.2 | COMPLETED | 1 | `91174a6bafe0` |
+| WO-02.3 | COMPLETED | 1 | `d0d1a18f8ab2` |
+| WO-02.4 | COMPLETED | 1 | `89a01dca989f` |
+<!-- pa:graduation-summary end -->

@@ -19,15 +19,36 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
+| [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
 
 ## pyproject.toml
 
 | Project | Scope | Context |
 |---|---|---|
 | [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
+| [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
 
 ## .gitignore
 
 | Project | Scope | Context |
 |---|---|---|
 | [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
+| [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
+
+## ui/**
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
+
+## key_manager/ui_dist/**
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
+
+## key_manager/ui_assets.py
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
