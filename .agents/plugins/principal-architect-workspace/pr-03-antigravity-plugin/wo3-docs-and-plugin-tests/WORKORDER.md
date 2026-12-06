@@ -2,20 +2,21 @@
 schema_version: 1
 wo_id: WO-03.3
 pr_id: PR-03
-title: "Update README.md & Add Plugin Manifest / Migration Unit Tests"
+title: Update README.md & Add Plugin Manifest / Migration Unit Tests
 complexity: standard
 status: PENDING
 allowed_files:
-  - README.md
-  - tests/test_plugin_manifest.py
+- README.md
+- tests/test_plugin_manifest.py
 forbidden_files: []
 required_skills:
-  - plugin
-  - mcp-app-development
-verification_command: "/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v && agy plugin validate plugin --strict"
+- plugin
+- mcp-app-development
+verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+  -m pytest -v && agy plugin validate plugin --strict
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: null
+spec_hash: 645e4e0461121453d77d10c83a24a609221730b1420d36b2cf8927717cd3efcf
 completion: null
 ---
 

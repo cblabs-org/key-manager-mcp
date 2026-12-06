@@ -2,18 +2,20 @@
 schema_version: 1
 wo_id: WO-03.2
 pr_id: PR-03
-title: "Implement Plugin Installer & Safe mcp_config.json Migration Script"
+title: Implement Plugin Installer & Safe mcp_config.json Migration Script
 complexity: standard
 status: PENDING
 allowed_files:
-  - scripts/install_plugin.py
+- scripts/install_plugin.py
 forbidden_files: []
 required_skills:
-  - plugin
-verification_command: "/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python scripts/install_plugin.py --dry-run && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v"
+- plugin
+verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+  scripts/install_plugin.py --dry-run && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+  -m pytest -v
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: null
+spec_hash: 81f02aacbfc6a992be8224c731d12d7731c41bfa0c0c76f2df155f203cc863bb
 completion: null
 ---
 

@@ -22,27 +22,27 @@ charter:
     -v
   charter_locked: true
   charter_hash: 07290bf95054dc067945bdd292275b69e3500d48b079a174a2d2dbea17867cbe
-status: PLANNED
-approved_at: null
+status: APPROVED
+approved_at: '2026-12-06T21:41:23.087223Z'
 github_pr: null
 work_orders:
 - id: WO-03.1
   slug: wo1-plugin-bundle
-  title: "Author Antigravity Plugin Bundle (plugin/)"
+  title: Author Antigravity Plugin Bundle (plugin/)
   complexity: standard
   status: PENDING
   attempts: 0
   commit_sha: null
 - id: WO-03.2
   slug: wo2-install-migration-script
-  title: "Implement Plugin Installer & Safe mcp_config.json Migration Script"
+  title: Implement Plugin Installer & Safe mcp_config.json Migration Script
   complexity: standard
   status: PENDING
   attempts: 0
   commit_sha: null
 - id: WO-03.3
   slug: wo3-docs-and-plugin-tests
-  title: "Update README.md & Add Plugin Manifest / Migration Unit Tests"
+  title: Update README.md & Add Plugin Manifest / Migration Unit Tests
   complexity: standard
   status: PENDING
   attempts: 0
