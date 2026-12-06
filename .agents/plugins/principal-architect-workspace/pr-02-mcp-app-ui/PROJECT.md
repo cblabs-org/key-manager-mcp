@@ -24,8 +24,8 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: d67a165a8518e48c59bc643d1345aa6fa6bc35e74a7e297c9e1d4a8c88842e2c
-status: PLANNED
-approved_at: null
+status: APPROVED
+approved_at: '2026-12-06T21:10:12.878754Z'
 github_pr: null
 work_orders:
 - id: WO-02.1
@@ -51,7 +51,8 @@ work_orders:
   commit_sha: null
 - id: WO-02.4
   slug: wo4-ui-assets-packaging-and-tests
-  title: Finalize UI Asset Loader, Package Data Config, and Bundle/CSP Verification Tests
+  title: Finalize UI Asset Loader, Package Data Config, and Bundle/CSP Verification
+    Tests
   complexity: standard
   status: PENDING
   attempts: 0

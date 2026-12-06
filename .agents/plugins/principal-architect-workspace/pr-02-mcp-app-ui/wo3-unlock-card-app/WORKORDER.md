@@ -2,33 +2,33 @@
 schema_version: 1
 wo_id: WO-02.3
 pr_id: PR-02
-title: "Implement Inline Chat Unlock Card MCP App (ui://key-manager/unlock-card.html)"
+title: Implement Inline Chat Unlock Card MCP App (ui://key-manager/unlock-card.html)
 complexity: standard
 status: PENDING
 allowed_files:
-  - ui/unlock-card.html
-  - ui/src/unlock-card/**
-  - ui/src/styles/**
-  - key_manager/ui_dist/**
+- ui/unlock-card.html
+- ui/src/unlock-card/**
+- ui/src/styles/**
+- key_manager/ui_dist/**
 forbidden_files:
-  - ui/src/vault/**
-  - ui/src/shared/**
-  - key_manager/ui_assets.py
-  - key_manager/server.py
-  - key_manager/store.py
-  - key_manager/vault.py
-  - key_manager/manifest.py
-  - key_manager/cli.py
-  - tests/**
-  - pyproject.toml
-  - .gitignore
+- ui/src/vault/**
+- ui/src/shared/**
+- key_manager/ui_assets.py
+- key_manager/server.py
+- key_manager/store.py
+- key_manager/vault.py
+- key_manager/manifest.py
+- key_manager/cli.py
+- tests/**
+- pyproject.toml
+- .gitignore
 required_skills:
-  - mcp-app-development
-  - modern-web-guidance
-verification_command: "cd ui && npx tsc --noEmit && npm test && npm run build"
+- mcp-app-development
+- modern-web-guidance
+verification_command: cd ui && npx tsc --noEmit && npm test && npm run build
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: null
+spec_hash: 8a4889d7397c7fa2cd8da431f2e06671126145b6091987a96a3a24233230e94e
 completion: null
 ---
 
@@ -52,14 +52,14 @@ Implement the compact, auto-resizing **Inline Chat Unlock Card** (`ui://key-mana
 
 1. **Lifecycle & Rendering (`ui/src/unlock-card/main.ts` + modular state/view helpers under `ui/src/unlock-card/`):**
    - Connect via `app-client.ts` (`ontoolinput`, `ontoolresult`, `ontoolcancelled`, `onhostcontextchanged` registered before `app.connect()`).
-   - Parse `RequestUnlockPayload` safely (`locked` | `already_unlocked` | `unknown`).
-   - Show a clean compact loading skeleton during `ontoolinput` before `ontoolresult` arrives, and a clean cancelled banner on `ontoolcancelled`.
+   - Parse `RequestUnlockPayload` safely (`locked` | `already_unlocked` | `unknown` | `error`).
+   - Show a clean compact loading skeleton during `ontoolinput` before `ontoolresult` arrives, a clean cancelled banner on `ontoolcancelled`, and a clean inline error banner for `state === "error"`.
 2. **State: `locked`:**
    - Display service header with type badge (`secret` / `ssh` / `oauth`) and non-secret metadata (`env_var`, `base_url`, `ssh_host`, `description`).
    - If `entry.type === "oauth"`: display `entry.unlock_command` and **Copy Unlock Command** button (plus **Refresh Status** calling `km_app_state` to detect completion).
    - If `entry.type === "secret"` and `entry.has_vault_file === false`: render compact inline **Import & Unlock** form (`secret_value`, `vault_password`, `ttl` pre-filled from `requested_ttl`) calling `km_app_import_secret(..., unlock_immediately: true)` and transitioning directly to the unlocked state on success.
    - Otherwise (`secret` with vault file, or `ssh`): render compact inline `<form>` with `<input type="password">`, TTL selector (`30m`, `1h`, `4h`, `8h`, custom) pre-filled from `requested_ttl` (or `entry.default_ttl` / `"4h"`), **Unlock** button calling `km_app_unlock(service, password, ttl)`, and **Copy CLI** (`entry.cli_unlock_command`) fallback.
-   - Handle failed attempts cleanly: show server error and `retry_after_seconds` countdown timer if rate-limited.
+   - Handle failed attempts cleanly: show server error and `retry_after_seconds` countdown timer only when `retry_after_seconds > 0`.
 3. **State: `already_unlocked` / Post-Unlock `unlocked`:**
    - Green confirmation banner showing service name, live 1-second TTL countdown (`ttl.ts`) + color-coded progress bar, and non-secret metadata (`env_var`, `base_url`, `ssh_host`).
    - **Continue in chat** primary button (rendered only when `hasMessageCapability()` is true) invoking `sendMessage("Credential '<service>' is unlocked. Please continue.")`.
@@ -72,7 +72,7 @@ Implement the compact, auto-resizing **Inline Chat Unlock Card** (`ui://key-mana
      - `description` pre-filled from `suggested_description`
      - `ttl` pre-filled from `requested_ttl`
      - For `secret`: `secret_value` + `vault_password` + `unlock_immediately` (default checked)
-   - Submitting calls `km_app_add_service(...)`; when `unlock_immediately` succeeds, transitions directly to the green `unlocked` confirmation state with **Continue in chat**.
+   - Submitting calls `km_app_add_service(...)`; when `unlock_immediately` succeeds for a `secret` service, transitions directly to the green `unlocked` confirmation state with **Continue in chat**; if `unlock_immediately` is unchecked or `type` is `ssh`/`oauth`, transitions to the `locked` state with the newly created `entry` so the user can enter their SSH passphrase or copy the OAuth unlock command.
    - Include a compact collapsible list of `available` service names (if non-empty) and **Copy CLI** button for `cli_hint`.
 5. **Unit Tests (`ui/src/unlock-card/state.test.ts`):**
    - Test pre-fill resolution (`requested_ttl`, `suggested_env_var`, `suggested_description`), state transitions (`locked` -> `unlocked`, `unknown` -> `unlocked`), and rate-limit error state handling.

@@ -2,33 +2,33 @@
 schema_version: 1
 wo_id: WO-02.2
 pr_id: PR-02
-title: "Implement Full Vault Console MCP App (ui://key-manager/vault.html)"
+title: Implement Full Vault Console MCP App (ui://key-manager/vault.html)
 complexity: architect
 status: PENDING
 allowed_files:
-  - ui/vault.html
-  - ui/src/vault/**
-  - ui/src/styles/**
-  - key_manager/ui_dist/**
+- ui/vault.html
+- ui/src/vault/**
+- ui/src/styles/**
+- key_manager/ui_dist/**
 forbidden_files:
-  - ui/src/unlock-card/**
-  - ui/src/shared/**
-  - key_manager/ui_assets.py
-  - key_manager/server.py
-  - key_manager/store.py
-  - key_manager/vault.py
-  - key_manager/manifest.py
-  - key_manager/cli.py
-  - tests/**
-  - pyproject.toml
-  - .gitignore
+- ui/src/unlock-card/**
+- ui/src/shared/**
+- key_manager/ui_assets.py
+- key_manager/server.py
+- key_manager/store.py
+- key_manager/vault.py
+- key_manager/manifest.py
+- key_manager/cli.py
+- tests/**
+- pyproject.toml
+- .gitignore
 required_skills:
-  - mcp-app-development
-  - modern-web-guidance
-verification_command: "cd ui && npx tsc --noEmit && npm test && npm run build"
+- mcp-app-development
+- modern-web-guidance
+verification_command: cd ui && npx tsc --noEmit && npm test && npm run build
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: null
+spec_hash: 4286616a34afa096acb18122057af613807826088a8b805b4c0b30a4c321e553
 completion: null
 ---
 
@@ -57,11 +57,11 @@ Implement the complete interactive **Key Manager Vault Console** (`ui://key-mana
      - If launched from `aux_pane` `+` menu or `global` sidebar with empty `{}` (or once connected without prior tool result), call `fetchVaultState()` (`km_app_state`) immediately if needed.
      - Run a 30-second periodic resync (`km_app_state`) and a 1-second TTL tick loop updating only countdown labels/progress bars in place (avoid blowing away open password inputs or modal state on tick/resync!). Trigger an automatic `km_app_state` refresh when an unlocked service's `expires_at` crosses zero.
 2. **Header, Surface Controls & Tab Bar:**
-   - Top bar with title **Key Manager Vault**, live unlocked badge (`N / M unlocked`), **Refresh**, **+ Add Service**, optional **Open manifest.yaml** (calls `toggleAuxPaneFile(manifestPath)`; if `-32601` or `isError` is returned, hide or surface a brief non-blocking notice), and red **Lock All** panic button (`km_app_lock({ all: true })`, disabled when `unlocked_count === 0`).
+   - Top bar with title **Key Manager Vault**, live unlocked badge (`N / M unlocked`), **Refresh**, **+ Add Service**, optional **Open manifest.yaml** (only when `manifest_path` is present; calls `toggleAuxPaneFile(manifestPath)` and hides/suppresses cleanly if `-32601` or `isError` is returned, e.g. in `global` sidebar view), and red **Lock All** panic button (`km_app_lock({ all: true })`, disabled when `unlocked_count === 0`).
    - Accessible `role="tablist"` switching between **Vault** (`services`) and **Audit Log** (`audit_log`), with keyboard Left/Right navigation.
 3. **Search & Filter Controls (`Vault` tab):**
    - Search `<input type="search">` filtering live across `service`, `description`, `env_var`, `base_url`, and `ssh_host`.
-   - Filter pills (`All`, `Unlocked`, `Locked`, `Secret`, `SSH`, `OAuth`), initialized from `open_vault.filter` if provided.
+   - Filter pills (`All`, `Unlocked`, `Locked`, `Secret`, `SSH`, `OAuth`), initialized case-insensitively from `open_vault.filter` if provided (falling back to populating the search input if a non-pill filter string is passed).
 4. **Service Cards & Actions:**
    - Highlight and scroll to `focus_service` when specified by `open_vault`.
    - Display service name, type badge (`secret` / `ssh` / `oauth`), status badge (`unlocked` / `locked` / `"Not imported"`), description, and non-secret metadata (`env_var`, `base_url`, `auth_header`, `ssh_host`, `key_path`).
@@ -72,7 +72,7 @@ Implement the complete interactive **Key Manager Vault Console** (`ui://key-mana
      - **Delete** button opening confirmation `<dialog>`.
    - **Locked state (`secret` with `has_vault_file === true`, or `ssh`):**
      - Expandable password/passphrase `<input type="password">` + TTL selector (`30m`, `1h`, `4h`, `8h`, custom, pre-selected from `default_ttl`) + **Unlock** (`km_app_unlock`) + **Copy CLI** (`cli_unlock_command` or `key-manager unlock <service> <ttl>`).
-     - Show inline error banner and live rate-limit cooldown countdown (`Retry in Xs`) when `retry_after_seconds` is returned.
+     - Show inline error banner and live rate-limit cooldown countdown (`Retry in Xs`) when `retry_after_seconds !== undefined && retry_after_seconds > 0` (since `0` means no cooldown yet).
    - **Locked `secret` without vault file (`has_vault_file === false`):**
      - Clear `"Not imported"` badge + **Import Secret** button opening the Import Secret `<dialog>` (`secret_value`, `vault_password`, `ttl`, `unlock_immediately` checkbox -> `km_app_import_secret`).
    - **OAuth service:**
@@ -84,7 +84,7 @@ Implement the complete interactive **Key Manager Vault Console** (`ui://key-mana
    - **Add Service `<dialog>` (`showModal()`):**
      - Type selector (`secret` | `ssh` | `oauth`), validated `service` slug (`SERVICE_NAME_REGEX`), `description`, `default_ttl`.
      - Dynamic fields by type: `secret` (`env_var`, `base_url`, `auth_header`, `auth_prefix`), `ssh` (`key_path`, `ssh_host`), `oauth` (`unlock_command`).
-     - For `secret`: optional **"Set & encrypt secret now"** section (`secret_value`, `vault_password`, `unlock_immediately` checkbox) calling `km_app_add_service` in one step.
+     - For `secret`: optional **"Set & encrypt secret now"** section (`secret_value`, `vault_password`, `unlock_immediately` checkbox) calling `km_app_add_service` in one step (validating client-side that `vault_password` is provided whenever `secret_value` is non-empty, and both `secret_value` + `vault_password` are provided when `unlock_immediately` is checked).
    - **Delete Confirmation `<dialog>` (`showModal()`):**
      - Confirms removal of `<service>`, includes `delete_vault_file` checkbox (`false` by default, only enabled when `has_vault_file`), calls `km_app_remove_service`.
 6. **Audit Log Tab:**
