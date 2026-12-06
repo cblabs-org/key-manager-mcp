@@ -2,25 +2,43 @@
 schema_version: 1
 wo_id: WO-03.1
 pr_id: PR-03
-title: "Author Antigravity Plugin Bundle (plugin/)"
+title: Author Antigravity Plugin Bundle (plugin/)
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
-  - plugin/plugin.json
-  - plugin/mcp_config.json
-  - plugin/assets/logo.svg
-  - plugin/skills/key-manager/SKILL.md
-  - plugin/rules/AGENTS.md
-  - plugin/scripts/**
+- plugin/plugin.json
+- plugin/mcp_config.json
+- plugin/assets/logo.svg
+- plugin/skills/key-manager/SKILL.md
+- plugin/rules/AGENTS.md
+- plugin/scripts/**
 forbidden_files: []
 required_skills:
-  - plugin
-  - mcp-app-development
-verification_command: "agy plugin validate plugin --strict && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v"
+- plugin
+- mcp-app-development
+verification_command: agy plugin validate plugin --strict && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+  -m pytest -v
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: null
-completion: null
+spec_hash: 02967f81050cfcd5f8b2ef6be1a76a6f7d5dbf0ddb2538f4cac45c1ce5543da4
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_5b53264fef89
+  commit_sha: 11d12d57a2349fe35fe21f513bc869a6c5fb7c3b
+  files_modified:
+  - plugin/assets/logo.svg
+  - plugin/mcp_config.json
+  - plugin/plugin.json
+  - plugin/rules/AGENTS.md
+  - plugin/scripts/launch-vault.sh
+  - plugin/skills/key-manager/SKILL.md
+  verification_summary: 'agy plugin validate plugin --strict && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 250 passed in 16.23s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-03.1 — Author Antigravity Plugin Bundle (plugin/)
@@ -114,4 +132,19 @@ Your objective is to create the complete, self-contained Antigravity plugin bund
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Implemented Bundle Files
+- `plugin/plugin.json`: Antigravity plugin manifest (`name: "key-manager"`, `displayName: "Key Manager"`, `version: "0.1.0"`, `logo: "assets/logo.svg"`, `repository`, 3 `suggestedPrompts`; strictly allowlisted top-level fields).
+- `plugin/mcp_config.json`: Defines server `"vault"` (`key-manager_vault`) running `sh` with `"${PLUGIN_ROOT}/scripts/launch-vault.sh"` in `args`.
+- `plugin/scripts/launch-vault.sh`: Executable POSIX `sh` launcher resolving Python via `KEY_MANAGER_REPO_ROOT`, physical `cd -P` relative `.venv/bin/python`, `~/.local/bin/key-manager` / `PATH` `key-manager` symlink realpath, or `uv` / `python3`, exec'ing `key_manager.server` over stdio with zero stdout noise.
+- `plugin/assets/logo.svg`: `128x128` square vault-dial and key emblem (~11% margin, high-contrast slate/indigo/emerald/white palette).
+- `plugin/skills/key-manager/SKILL.md`: Agent skill covering `list_credentials` / `credential_status` -> `request_unlock` / `open_vault` -> `authenticated_request` / `run_with_credential` / `ssh_command`, password-required TTL extension, `io.modelcontextprotocol/ui` app-only gating on `km_app_*`, and CLI fallbacks.
+- `plugin/rules/AGENTS.md`: Plain markdown operating rules (1,867 bytes, no YAML frontmatter) enforcing one-way secret flow, forbidding `getpass` CLI calls in `run_command`, forbidding `.enc` inspection or capability bypass, and enforcing password-required TTL extension.
+
+### Decisions Made & Dead Ends
+- **Decision (`mcp_config.json` `${PLUGIN_ROOT}` expansion):** `agy plugin validate --strict` flagged `"command": "${PLUGIN_ROOT}/scripts/launch-vault.sh"` (warning: `${PLUGIN_ROOT}` is only expanded in `args`/`env`/`cwd`, not `command`) and flagged `"env": {"PLUGIN_ROOT": "${PLUGIN_ROOT}"}` (warning: `PLUGIN_ROOT` is already injected automatically). Switched to `"command": "sh"` with `"args": ["${PLUGIN_ROOT}/scripts/launch-vault.sh"]`, achieving zero findings under `--strict`.
+- **Decision (`launch-vault.sh` symlink resolution):** Resolved `key-manager` binary's realpath (`~/.local/bin/key-manager` -> `<repo>/.venv/bin/key-manager`) rather than `.venv/bin/python`'s realpath (which points to the base interpreter without `key_manager`), and verified `import key_manager` before `exec`.
+
+### Verification
+- `agy plugin validate plugin --strict`: `✔ Validation passed` (1 skill, 1 rule, 1 mcpServer, 0 errors, 0 warnings).
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`: `250 passed in 14.90s`.
+- Verified `launch-vault.sh` MCP `initialize` stdio handshake across symlinked `PLUGIN_ROOT`, `KEY_MANAGER_REPO_ROOT` override, and `~/.local/bin/key-manager` symlink fallback.

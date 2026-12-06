@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "vault": {
+      "command": "sh",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/launch-vault.sh"
+      ]
+    }
+  }
+}
