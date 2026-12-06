@@ -5,7 +5,7 @@ pr_id: PR-01
 title: MCP App Backend (ui_assets.py, ui:// Resources, open_vault, Upgraded request_unlock
   & km_app_* Tools)
 complexity: architect
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/ui_assets.py
 - key_manager/server.py
@@ -26,7 +26,22 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 0a48bbd9761dd940251adea4f177fd4da79369c20485ab5b49d41b604682b88a
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_dc397dd754bc
+  commit_sha: 42787cd9fb30194d5df3d0d8f46c96a481ddd36c
+  files_modified:
+  - key_manager/server.py
+  - key_manager/ui_assets.py
+  - tests/test_server.py
+  - tests/test_ui_assets.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 230 passed in 15.91s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-01.3 — MCP App Backend (ui_assets.py, ui:// Resources, Hardened Execution Tools & km_app_* Tools)

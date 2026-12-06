@@ -43,9 +43,9 @@ work_orders:
   title: MCP App Backend (ui_assets.py, ui:// Resources, open_vault, Upgraded request_unlock
     & km_app_* Tools)
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: 42787cd9fb30194d5df3d0d8f46c96a481ddd36c
 - id: WO-01.4
   slug: wo4-packaging-and-venv-hygiene
   title: Packaging Config (pyproject.toml, .gitignore) & .venv Entrypoint Hygiene
