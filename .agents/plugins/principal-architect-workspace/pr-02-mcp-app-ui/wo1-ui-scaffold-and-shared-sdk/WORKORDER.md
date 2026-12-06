@@ -4,7 +4,7 @@ wo_id: WO-02.1
 pr_id: PR-02
 title: Scaffold Vite Single-File UI Build, Shared SDK Wrapper, Theme & TTL Helpers
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - ui/package.json
 - ui/package-lock.json
@@ -35,7 +35,36 @@ verification_command: cd ui && npm install --no-audit --no-fund && npx tsc --noE
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 4155eaf123e03834d93046688160faeb000070f96292fb865ae06794ff0552d1
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_852791bab363
+  commit_sha: 1e9dfe56932a57c43bf8e383d6d298a5f892d3fe
+  files_modified:
+  - .gitignore
+  - key_manager/ui_dist/unlock-card.html
+  - key_manager/ui_dist/vault.html
+  - ui/package-lock.json
+  - ui/package.json
+  - ui/src/shared/app-client.test.ts
+  - ui/src/shared/app-client.ts
+  - ui/src/shared/dom.ts
+  - ui/src/shared/ttl.test.ts
+  - ui/src/shared/ttl.ts
+  - ui/src/shared/types.ts
+  - ui/src/styles/tokens.css
+  - ui/src/unlock-card/main.ts
+  - ui/src/vault/main.ts
+  - ui/tsconfig.json
+  - ui/unlock-card.html
+  - ui/vault.html
+  - ui/vite.config.ts
+  verification_summary: 'cd ui && npm install --no-audit --no-fund && npx tsc --noEmit
+    && npm test && npm run build: ✓ built in 263ms'
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-02.1 — Scaffold Vite Single-File UI Build, Shared SDK Wrapper, Theme & TTL Helpers

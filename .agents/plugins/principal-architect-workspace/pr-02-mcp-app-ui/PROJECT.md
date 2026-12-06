@@ -32,9 +32,9 @@ work_orders:
   slug: wo1-ui-scaffold-and-shared-sdk
   title: Scaffold Vite Single-File UI Build, Shared SDK Wrapper, Theme & TTL Helpers
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: 1e9dfe56932a57c43bf8e383d6d298a5f892d3fe
 - id: WO-02.2
   slug: wo2-vault-console-app
   title: Implement Full Vault Console MCP App (ui://key-manager/vault.html)

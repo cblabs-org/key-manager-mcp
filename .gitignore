@@ -10,4 +10,6 @@ build/
 .eggs/
 ui/node_modules/
 ui/dist-tmp/
+ui/dist/
+ui/.vite/
 
