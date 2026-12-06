@@ -28,9 +28,9 @@ work_orders:
   slug: wo1-security-hardening
   title: Security & Filesystem Hardening (0o700/0o600, Slug Validation, UnlockRateLimiter)
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: 16e65cbe144939ae440ef0f9edbd6248235dd31c
 - id: WO-01.2
   slug: wo2-audit-log-and-ssh-lifecycle
   title: AuditLog Ring Buffer & SSH Lock/Unlock Lifecycle

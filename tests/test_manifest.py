@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
-from key_manager.manifest import AuthConfig, Manifest, ServiceConfig, ServiceType
+from key_manager.manifest import (
+    SERVICE_NAME_RE,
+    AuthConfig,
+    Manifest,
+    ServiceConfig,
+    ServiceType,
+    validate_service_name,
+)
 
 SAMPLE_YAML = """\
 services:
@@ -326,3 +335,77 @@ class TestAuthConfig:
         assert svc.auth.base_url == "http://localhost:8080"
         assert svc.auth.header == "Token"
         assert svc.auth.prefix == "Bearer "
+
+
+class TestManifestHardening:
+    """Tests for permissions, atomic saves, and slug validation."""
+
+    def test_reexports_slug_validator(self):
+        assert SERVICE_NAME_RE.fullmatch("valid-svc_1.0")
+        assert validate_service_name("valid-svc_1.0") == "valid-svc_1.0"
+
+    def test_save_sets_permissions(self, tmp_path: Path):
+        km_dir = tmp_path / ".key-manager"
+        manifest_path = km_dir / "manifest.yaml"
+        manifest = Manifest(path=manifest_path)
+        manifest.add_service(ServiceConfig(name="svc", type=ServiceType.SECRET))
+        manifest.save()
+
+        assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(manifest_path.stat().st_mode) == 0o600
+
+        nested_path = tmp_path / "fresh-sub" / "manifest.yaml"
+        nested = Manifest(path=nested_path)
+        nested.add_service(ServiceConfig(name="svc", type=ServiceType.SECRET))
+        nested.save()
+        assert stat.S_IMODE(nested_path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(nested_path.stat().st_mode) == 0o600
+
+    def test_atomic_save_preserves_existing_on_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        manifest_path = tmp_path / "manifest.yaml"
+        m1 = Manifest(path=manifest_path)
+        m1.add_service(ServiceConfig(name="first", type=ServiceType.SECRET))
+        m1.save()
+
+        m1.add_service(ServiceConfig(name="second", type=ServiceType.SECRET))
+
+        def boom(src, dst):
+            raise OSError("simulated replace failure")
+
+        monkeypatch.setattr(os, "replace", boom)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            m1.save()
+
+        # Existing manifest must remain intact and no .tmp-* files left behind
+        m2 = Manifest(path=manifest_path)
+        m2.load()
+        assert "first" in m2
+        assert "second" not in m2
+        assert list(tmp_path.glob(".tmp-*")) == []
+
+    @pytest.mark.parametrize(
+        "bad_name",
+        ["", "../foo", "/etc/passwd", ".hidden", "-dash", "has space", "a" * 65],
+    )
+    def test_slug_validation_everywhere(self, bad_name: str):
+        with pytest.raises(ValueError, match="Invalid service name"):
+            ServiceConfig(name=bad_name, type=ServiceType.SECRET)
+
+        manifest = Manifest()
+        with pytest.raises(ValueError, match="Invalid service name"):
+            manifest.get_service(bad_name)
+        with pytest.raises(ValueError, match="Invalid service name"):
+            manifest.remove_service(bad_name)
+
+        bad_yaml = f"services:\n  {bad_name!r}:\n    type: secret\n"
+        with pytest.raises(ValueError, match="Invalid service name"):
+            Manifest.from_yaml(bad_yaml)
+
+    def test_add_service_validates_mutated_name(self):
+        manifest = Manifest()
+        svc = ServiceConfig(name="good", type=ServiceType.SECRET)
+        svc.name = "../bad"
+        with pytest.raises(ValueError, match="Invalid service name"):
+            manifest.add_service(svc)

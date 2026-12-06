@@ -4,7 +4,7 @@ wo_id: WO-01.1
 pr_id: PR-01
 title: Security & Filesystem Hardening (0o700/0o600, Slug Validation, UnlockRateLimiter)
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/vault.py
 - key_manager/manifest.py
@@ -25,7 +25,26 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: d40088655dbeb393adad4e506c68cf8c9f161343ad28aee39a24fcc1077f877e
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_b38104ea6c7d
+  commit_sha: 16e65cbe144939ae440ef0f9edbd6248235dd31c
+  files_modified:
+  - key_manager/cli.py
+  - key_manager/manifest.py
+  - key_manager/store.py
+  - key_manager/vault.py
+  - tests/test_cli.py
+  - tests/test_manifest.py
+  - tests/test_store.py
+  - tests/test_vault.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 140 passed in 14.42s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-01.1 — Security & Filesystem Hardening (0o700/0o600, Atomic Writes, Slug Validation, Strict Duration & IPC Hardening, UnlockRateLimiter)

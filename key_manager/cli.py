@@ -16,7 +16,13 @@ import sys
 from pathlib import Path
 from typing import NoReturn
 
-from key_manager.manifest import AuthConfig, Manifest, ServiceConfig, ServiceType
+from key_manager.manifest import (
+    AuthConfig,
+    Manifest,
+    ServiceConfig,
+    ServiceType,
+    validate_service_name,
+)
 from key_manager.store import SocketClient, parse_duration, format_duration
 from key_manager.vault import Vault
 
@@ -45,15 +51,33 @@ def _client() -> SocketClient:
     return SocketClient(socket_path=SOCKET_PATH)
 
 
+def _validate_service(service: str) -> str:
+    """Validate service slug or exit with a clear CLI error."""
+    try:
+        return validate_service_name(service)
+    except ValueError as exc:
+        print(f"❌ {exc}")
+        sys.exit(1)
+
+
+def _parse_ttl(ttl_str: str) -> int:
+    """Parse duration string or exit with a clear CLI error."""
+    try:
+        return parse_duration(ttl_str)
+    except ValueError as exc:
+        print(f"❌ {exc}")
+        sys.exit(1)
+
+
 # ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
 
 def cmd_unlock(args: argparse.Namespace) -> None:
     """Unlock a credential — decrypt and load into the running server."""
-    service = args.service
+    service = _validate_service(args.service)
     ttl_str = args.ttl or "4h"
-    ttl_seconds = parse_duration(ttl_str)
+    ttl_seconds = _parse_ttl(ttl_str)
 
     manifest = _manifest()
     try:
@@ -153,6 +177,12 @@ def _unlock_oauth(svc: ServiceConfig, ttl_seconds: int) -> None:
 
 def cmd_lock(args: argparse.Namespace) -> None:
     """Lock a credential — remove from memory."""
+    if not args.all:
+        if not args.service:
+            print("❌ Specify a service name or use --all")
+            sys.exit(1)
+        _validate_service(args.service)
+
     client = _client()
 
     if not client.ping():
@@ -166,9 +196,6 @@ def cmd_lock(args: argparse.Namespace) -> None:
         else:
             print(f"❌ {resp.get('error', 'unknown error')}")
     else:
-        if not args.service:
-            print("❌ Specify a service name or use --all")
-            sys.exit(1)
         resp = client.unload_credential(args.service)
         if resp.get("ok"):
             if resp.get("removed"):
@@ -221,9 +248,11 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 def cmd_add(args: argparse.Namespace) -> None:
     """Add a new service to the manifest."""
-    manifest = _manifest()
+    name = _validate_service(args.service)
+    if args.ttl is not None:
+        _parse_ttl(args.ttl)
 
-    name = args.service
+    manifest = _manifest()
     svc_type = ServiceType(args.type)
 
     config = ServiceConfig(
@@ -261,10 +290,9 @@ def cmd_add(args: argparse.Namespace) -> None:
 
 def cmd_import(args: argparse.Namespace) -> None:
     """Import a plaintext secret into the encrypted vault."""
+    service = _validate_service(args.service)
     manifest = _manifest()
     vault = _vault()
-
-    service = args.service
 
     # Check if service exists in manifest, if not prompt to add
     if service not in manifest:
@@ -310,8 +338,8 @@ def cmd_import(args: argparse.Namespace) -> None:
 
 def cmd_encrypt(args: argparse.Namespace) -> None:
     """Encrypt an existing unprotected SSH key."""
+    service = _validate_service(args.service)
     manifest = _manifest()
-    service = args.service
 
     try:
         svc = manifest.get_service(service)
@@ -350,8 +378,11 @@ def cmd_encrypt(args: argparse.Namespace) -> None:
 
 def cmd_generate(args: argparse.Namespace) -> None:
     """Generate a new SSH key pair."""
+    service = _validate_service(args.service)
+    if args.ttl is not None:
+        _parse_ttl(args.ttl)
+
     manifest = _manifest()
-    service = args.service
     algorithm = args.algorithm or "ed25519"
     key_path = Path(args.path).expanduser() if args.path else Path.home() / ".ssh" / f"{service}_ed25519"
 
@@ -389,8 +420,8 @@ def cmd_generate(args: argparse.Namespace) -> None:
 
 def cmd_remove(args: argparse.Namespace) -> None:
     """Remove a service from the manifest."""
+    service = _validate_service(args.service)
     manifest = _manifest()
-    service = args.service
 
     try:
         svc = manifest.remove_service(service)

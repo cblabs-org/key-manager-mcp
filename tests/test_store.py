@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
+import socket
+import stat
+import struct
+import tempfile
 import time
 import threading
 from pathlib import Path
@@ -10,10 +16,13 @@ from pathlib import Path
 import pytest
 
 from key_manager.store import (
+    DEFAULT_SOCKET_TIMEOUT,
+    MAX_MESSAGE_BYTES,
     CredentialStore,
     CredentialEntry,
     SocketServer,
     SocketClient,
+    UnlockRateLimiter,
     parse_duration,
     format_duration,
 )
@@ -50,6 +59,14 @@ class TestParseDuration:
     def test_zero_raises(self):
         with pytest.raises(ValueError, match="Could not parse"):
             parse_duration("abc")
+
+    @pytest.mark.parametrize(
+        "bad_duration",
+        ["4h foo", "0", "0h", "0m", "0s", "-5", "-4h", "", "   ", "30m1h"],
+    )
+    def test_strict_invalid_durations_raise(self, bad_duration: str):
+        with pytest.raises(ValueError, match="Could not parse"):
+            parse_duration(bad_duration)
 
 
 class TestFormatDuration:
@@ -254,3 +271,217 @@ class TestSocketIPC:
         client.load_credential("svc", b"the-secret", 3600)
         # The store should have the value
         assert store.get_value("svc") == b"the-secret"
+
+
+class TestSocketHardening:
+    """Tests for socket permissions, timeouts, validation, and stale/live checks."""
+
+    def test_socket_and_parent_permissions(self):
+        with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
+            km_dir = Path(tmpdir) / ".key-manager"
+            sock_path = km_dir / "sock"
+            store = CredentialStore()
+            server = SocketServer(store, socket_path=sock_path)
+            server.start()
+            try:
+                assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
+                assert stat.S_IMODE(sock_path.stat().st_mode) == 0o600
+            finally:
+                server.stop()
+
+    def test_refuses_live_socket_and_cleans_stale_socket(self):
+        with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
+            sock_path = Path(tmpdir) / "test.sock"
+            store = CredentialStore()
+            server1 = SocketServer(store, socket_path=sock_path)
+            server1.start()
+            try:
+                server2 = SocketServer(store, socket_path=sock_path)
+                with pytest.raises(RuntimeError, match="live process"):
+                    server2.start()
+            finally:
+                server1.stop()
+
+            # Create a stale Unix socket file (closed listener)
+            stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            stale.bind(str(sock_path))
+            stale.close()
+            assert sock_path.exists()
+
+            server3 = SocketServer(store, socket_path=sock_path)
+            server3.start()
+            try:
+                assert SocketClient(socket_path=sock_path).ping() is True
+            finally:
+                server3.stop()
+
+    def test_refuses_non_socket_file(self):
+        with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
+            bad_path = Path(tmpdir) / "not-a-sock"
+            bad_path.write_text("do not overwrite")
+            server = SocketServer(CredentialStore(), socket_path=bad_path)
+            with pytest.raises(RuntimeError, match="non-socket"):
+                server.start()
+            assert bad_path.read_text() == "do not overwrite"
+
+    def test_ipc_payload_validation(self):
+        with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
+            sock_path = Path(tmpdir) / "val.sock"
+            store = CredentialStore()
+            server = SocketServer(store, socket_path=sock_path)
+            server.start()
+            client = SocketClient(socket_path=sock_path)
+            try:
+                assert client.timeout == DEFAULT_SOCKET_TIMEOUT
+
+                # Invalid service slug
+                resp = client._send_request(
+                    {
+                        "action": "load",
+                        "service": "../evil",
+                        "value": base64.b64encode(b"secret").decode(),
+                        "ttl": 60,
+                    }
+                )
+                assert resp["ok"] is False
+
+                # Non-positive TTL and bool TTL
+                for bad_ttl in (0, -10, "60", True):
+                    resp = client._send_request(
+                        {
+                            "action": "load",
+                            "service": "svc",
+                            "value": base64.b64encode(b"secret").decode(),
+                            "ttl": bad_ttl,
+                        }
+                    )
+                    assert resp["ok"] is False
+
+                # Invalid base64
+                resp = client._send_request(
+                    {
+                        "action": "load",
+                        "service": "svc",
+                        "value": "not-valid-b64!!!",
+                        "ttl": 60,
+                    }
+                )
+                assert resp["ok"] is False
+                assert "not-valid-b64" not in resp["error"]
+
+                # Invalid service on unload / is_unlocked
+                assert client.unload_credential("../bad")["ok"] is False
+                assert client.is_unlocked("/etc/passwd")["ok"] is False
+            finally:
+                server.stop()
+
+    def test_server_and_client_timeouts_and_response_cap(self):
+        with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
+            sock_path = Path(tmpdir) / "cap.sock"
+            # Mock a slow/oversized server directly
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            srv.listen(2)
+
+            def handle_oversized():
+                conn, _ = srv.accept()
+                # Read client request header+body briefly then send oversized length
+                conn.recv(4096)
+                conn.sendall(struct.pack("!I", MAX_MESSAGE_BYTES + 1))
+                conn.close()
+
+            t = threading.Thread(target=handle_oversized, daemon=True)
+            t.start()
+            client = SocketClient(socket_path=sock_path, timeout=0.5)
+            with pytest.raises(ValueError, match="Response too large"):
+                client.ping()
+            t.join(timeout=2)
+
+            # Test client timeout when server accepts and stalls
+            def handle_stall():
+                conn, _ = srv.accept()
+                time.sleep(0.5)
+                conn.close()
+
+            t2 = threading.Thread(target=handle_stall, daemon=True)
+            t2.start()
+            fast_client = SocketClient(socket_path=sock_path, timeout=0.05)
+            with pytest.raises(socket.timeout):
+                fast_client._send_request({"action": "ping"})
+            t2.join(timeout=2)
+            srv.close()
+
+    def test_server_enforces_connection_timeout(self, monkeypatch: pytest.MonkeyPatch):
+        import key_manager.store as store_mod
+
+        assert store_mod.DEFAULT_SOCKET_TIMEOUT == 5.0
+        monkeypatch.setattr(store_mod, "DEFAULT_SOCKET_TIMEOUT", 0.05)
+
+        with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
+            sock_path = Path(tmpdir) / "srv_timeout.sock"
+            server = SocketServer(CredentialStore(), socket_path=sock_path)
+            server.start()
+            try:
+                client_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                client_sock.settimeout(1.0)
+                client_sock.connect(str(sock_path))
+                try:
+                    # Send partial header and stall; server should time out after 0.05s
+                    client_sock.sendall(b"\x00\x00")
+                    header = client_sock.recv(4)
+                    if header:
+                        length = struct.unpack("!I", header)[0]
+                        payload = client_sock.recv(length)
+                        resp = json.loads(payload)
+                        assert resp["ok"] is False
+                finally:
+                    client_sock.close()
+            finally:
+                server.stop()
+
+
+class TestUnlockRateLimiter:
+    """Tests for per-service UnlockRateLimiter."""
+
+    def test_lockout_and_cooldown_and_reset(self):
+        now = 100.0
+
+        def fake_clock() -> float:
+            return now
+
+        limiter = UnlockRateLimiter(
+            max_attempts=5, cooldown_seconds=60, clock=fake_clock
+        )
+
+        # First 4 failures allowed without lockout
+        for _ in range(4):
+            assert limiter.check("svc") == 0
+            assert limiter.record_failure("svc") == 0
+            assert limiter.check("svc") == 0
+
+        # 5th failure triggers 60s lockout
+        assert limiter.record_failure("svc") == 60
+        assert limiter.check("svc") == 60
+
+        # Other services remain unaffected
+        assert limiter.check("other") == 0
+
+        # Advance time partially through cooldown
+        now += 15.2
+        assert limiter.check("svc") == 45
+
+        # Advance past cooldown -> unlocked & cleared
+        now += 45.0
+        assert limiter.check("svc") == 0
+
+        # Failure count was cleared, so 4 failures are allowed again
+        for _ in range(4):
+            assert limiter.record_failure("svc") == 0
+
+        # record_success resets counter
+        limiter.record_success("svc")
+        for _ in range(4):
+            assert limiter.record_failure("svc") == 0
+        assert limiter.record_failure("svc") == 60
+        limiter.record_success("svc")
+        assert limiter.check("svc") == 0

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import stat
+from pathlib import Path
+
 import pytest
 
-from key_manager.vault import Vault
+from key_manager.vault import Vault, validate_service_name
 
 
 @pytest.fixture
@@ -125,3 +129,59 @@ class TestExistsDelete:
         vault.delete("svc")
         with pytest.raises(FileNotFoundError):
             vault.load("svc", "pass")
+
+
+class TestVaultHardening:
+    """Tests for permissions, atomic writes, and service slug validation."""
+
+    def test_vault_dir_and_file_permissions(self, tmp_path: Path):
+        km_dir = tmp_path / ".key-manager"
+        km_dir.mkdir()
+        os.chmod(km_dir, 0o755)
+        v = Vault(vault_dir=km_dir / "vault")
+
+        assert stat.S_IMODE(v.vault_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
+
+        enc_path = v.store("svc", b"secret", "pass")
+        assert stat.S_IMODE(enc_path.stat().st_mode) == 0o600
+
+    def test_atomic_store_preserves_existing_on_failure(
+        self, vault: Vault, monkeypatch: pytest.MonkeyPatch
+    ):
+        enc_path = vault.store("svc", b"original-secret", "pass1")
+
+        def boom(src, dst):
+            raise OSError("simulated replace failure")
+
+        monkeypatch.setattr(os, "replace", boom)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            vault.store("svc", b"new-secret", "pass2")
+
+        # Original file must remain intact and no .tmp-* files left behind
+        assert vault.load("svc", "pass1") == b"original-secret"
+        leftover = list(vault.vault_dir.glob(".tmp-*"))
+        assert leftover == []
+        assert enc_path.exists()
+
+    @pytest.mark.parametrize(
+        "bad_name",
+        ["", "../foo", "/etc/passwd", ".hidden", "-dash", "bad name", "a" * 65],
+    )
+    def test_invalid_service_names_rejected(self, vault: Vault, bad_name: str):
+        with pytest.raises(ValueError, match="Invalid service name"):
+            validate_service_name(bad_name)
+        with pytest.raises(ValueError, match="Invalid service name"):
+            vault.store(bad_name, b"secret", "pass")
+        with pytest.raises(ValueError, match="Invalid service name"):
+            vault.load(bad_name, "pass")
+        with pytest.raises(ValueError, match="Invalid service name"):
+            vault.exists(bad_name)
+        with pytest.raises(ValueError, match="Invalid service name"):
+            vault.delete(bad_name)
+
+    def test_valid_service_names_accepted(self, vault: Vault):
+        assert validate_service_name("a") == "a"
+        max_len = "a" * 64
+        assert validate_service_name(max_len) == max_len
+        assert validate_service_name("svc.prod_1-key") == "svc.prod_1-key"

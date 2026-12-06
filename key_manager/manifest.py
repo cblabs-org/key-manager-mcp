@@ -7,12 +7,16 @@ only metadata.
 
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from key_manager.vault import SERVICE_NAME_RE, validate_service_name
 
 
 class ServiceType(str, Enum):
@@ -83,6 +87,7 @@ class ServiceConfig:
 
     def __post_init__(self) -> None:
         """Validate and normalize configuration fields."""
+        validate_service_name(self.name)
         if not isinstance(self.type, ServiceType):
             self.type = ServiceType(self.type)
         if isinstance(self.auth, dict):
@@ -192,6 +197,7 @@ class Manifest:
             return
         for name, svc_data in services_dict.items():
             if isinstance(svc_data, dict):
+                validate_service_name(name)
                 self.services[name] = ServiceConfig.from_dict(name, svc_data)
 
     def load(self, content: str | None = None) -> None:
@@ -232,22 +238,53 @@ class Manifest:
 
     def save(self) -> None:
         """Save manifest to YAML file."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        parent = self.path.parent
+        parent_existed = parent.exists()
+        parent.mkdir(parents=True, exist_ok=True)
+        if (
+            parent.name == ".key-manager"
+            or not parent_existed
+            or parent.stat().st_uid == os.getuid()
+        ):
+            os.chmod(parent, 0o700)
+
         dumped = self.to_yaml()
-        self.path.write_text(dumped, encoding="utf-8")
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=parent,
+                prefix=".tmp-",
+                suffix=".yaml",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                os.chmod(tmp_path, 0o600)
+                tmp.write(dumped)
+                tmp.flush()
+            os.replace(tmp_path, self.path)
+            os.chmod(self.path, 0o600)
+        except Exception:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            raise
 
     def add_service(self, config: ServiceConfig) -> None:
         """Add or update a service in the manifest."""
+        validate_service_name(config.name)
         self.services[config.name] = config
 
     def remove_service(self, name: str) -> ServiceConfig:
         """Remove a service. Returns the removed config. Raises KeyError if not found."""
+        validate_service_name(name)
         if name not in self.services:
             raise KeyError(f"Service not found in manifest: '{name}'")
         return self.services.pop(name)
 
     def get_service(self, name: str) -> ServiceConfig:
         """Get a service config. Raises KeyError if not found."""
+        validate_service_name(name)
         if name not in self.services:
             raise KeyError(f"Service not found in manifest: '{name}'")
         return self.services[name]

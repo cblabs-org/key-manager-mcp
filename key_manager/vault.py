@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import base64
 import os
+import re
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +21,27 @@ from cryptography.hazmat.primitives import hashes
 
 SALT_LENGTH = 16
 PBKDF2_ITERATIONS = 480_000
+SERVICE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+
+def validate_service_name(name: str) -> str:
+    """Validate that a service name is a safe slug (no path traversal).
+
+    Args:
+        name: Service identifier to validate.
+
+    Returns:
+        The validated service name unchanged.
+
+    Raises:
+        ValueError: If the name is not a valid slug.
+    """
+    if not isinstance(name, str) or not SERVICE_NAME_RE.fullmatch(name):
+        raise ValueError(
+            "Invalid service name: must be 1-64 characters matching "
+            "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+        )
+    return name
 
 
 @dataclass
@@ -35,6 +58,9 @@ class Vault:
 
     def __post_init__(self) -> None:
         self.vault_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.vault_dir, 0o700)
+        if self.vault_dir.parent.name == ".key-manager":
+            os.chmod(self.vault_dir.parent, 0o700)
 
     def _derive_key(self, password: str, salt: bytes) -> bytes:
         """Derive a 32-byte Fernet key from password + salt using PBKDF2."""
@@ -79,6 +105,7 @@ class Vault:
 
     def _enc_path(self, service: str) -> Path:
         """Return the .enc file path for a service."""
+        validate_service_name(service)
         return self.vault_dir / f"{service}.enc"
 
     def store(self, service: str, plaintext: bytes, password: str) -> Path:
@@ -94,7 +121,25 @@ class Vault:
         """
         path = self._enc_path(service)
         data = self.encrypt(plaintext, password)
-        path.write_bytes(data)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=path.parent,
+                prefix=".tmp-",
+                suffix=".enc",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                os.chmod(tmp_path, 0o600)
+                tmp.write(data)
+                tmp.flush()
+            os.replace(tmp_path, path)
+            os.chmod(path, 0o600)
+        except Exception:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            raise
         return path
 
     def load(self, service: str, password: str) -> bytes:

@@ -13,22 +13,31 @@ Response: {"ok": true} or {"ok": false, "error": "..."}
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import logging
+import math
 import os
+import re
 import socket
+import stat
 import struct
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+from key_manager.vault import validate_service_name
 
 logger = logging.getLogger(__name__)
 
 # Default socket path
 DEFAULT_SOCKET_PATH = Path.home() / ".key-manager" / "sock"
+DEFAULT_SOCKET_TIMEOUT = 5.0
+MAX_MESSAGE_BYTES = 1_000_000
+DURATION_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", re.ASCII)
 
 
 def parse_duration(s: str) -> int:
@@ -37,32 +46,35 @@ def parse_duration(s: str) -> int:
     Supports: "4h", "30m", "2h30m", "90s", "3600", or combinations.
 
     Returns:
-        Duration in seconds.
+        Duration in seconds (strictly positive).
 
     Raises:
-        ValueError: If the duration string can't be parsed.
+        ValueError: If the duration string can't be parsed or is non-positive.
     """
+    if not isinstance(s, str):
+        raise ValueError(f"Could not parse duration: {s!r}")
+
     s = s.strip()
+    if not s:
+        raise ValueError(f"Could not parse duration: '{s}'")
 
-    # Pure integer → seconds
-    if s.isdigit():
-        return int(s)
+    # Pure positive integer -> seconds
+    if s.isascii() and s.isdigit():
+        seconds = int(s)
+        if seconds <= 0:
+            raise ValueError(f"Could not parse duration: '{s}'")
+        return seconds
 
-    import re
+    match = DURATION_RE.fullmatch(s)
+    if not match:
+        raise ValueError(f"Could not parse duration: '{s}'")
 
-    seconds = 0
-    match_h = re.search(r"(\d+)h", s)
-    match_m = re.search(r"(\d+)m", s)
-    match_s = re.search(r"(\d+)s", s)
+    hours = int(match.group(1) or 0)
+    minutes = int(match.group(2) or 0)
+    secs = int(match.group(3) or 0)
+    seconds = hours * 3600 + minutes * 60 + secs
 
-    if match_h:
-        seconds += int(match_h.group(1)) * 3600
-    if match_m:
-        seconds += int(match_m.group(1)) * 60
-    if match_s:
-        seconds += int(match_s.group(1))
-
-    if seconds == 0:
+    if seconds <= 0:
         raise ValueError(f"Could not parse duration: '{s}'")
 
     return seconds
@@ -261,6 +273,65 @@ class CredentialStore:
             return result
 
 
+class UnlockRateLimiter:
+    """Thread-safe per-service rate limiter for unlock attempts."""
+
+    def __init__(
+        self,
+        max_attempts: int = 5,
+        cooldown_seconds: int = 60,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be >= 1")
+        if cooldown_seconds < 1:
+            raise ValueError("cooldown_seconds must be >= 1")
+        self.max_attempts = max_attempts
+        self.cooldown_seconds = cooldown_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._failures: dict[str, int] = {}
+        self._lockout_until: dict[str, float] = {}
+
+    def check(self, service: str) -> int:
+        """Return 0 if allowed, or remaining cooldown seconds (>= 1) if locked out."""
+        with self._lock:
+            until = self._lockout_until.get(service)
+            if until is None:
+                return 0
+            remaining = until - self._clock()
+            if remaining <= 0:
+                self._lockout_until.pop(service, None)
+                self._failures.pop(service, None)
+                return 0
+            return max(1, math.ceil(remaining))
+
+    def record_failure(self, service: str) -> int:
+        """Record a failed unlock attempt; return cooldown seconds if locked out else 0."""
+        with self._lock:
+            now = self._clock()
+            until = self._lockout_until.get(service)
+            if until is not None:
+                remaining = until - now
+                if remaining > 0:
+                    return max(1, math.ceil(remaining))
+                self._lockout_until.pop(service, None)
+                self._failures.pop(service, None)
+
+            count = self._failures.get(service, 0) + 1
+            self._failures[service] = count
+            if count >= self.max_attempts:
+                self._lockout_until[service] = now + self.cooldown_seconds
+                return self.cooldown_seconds
+            return 0
+
+    def record_success(self, service: str) -> None:
+        """Reset failure count and cooldown for a service."""
+        with self._lock:
+            self._failures.pop(service, None)
+            self._lockout_until.pop(service, None)
+
+
 class SocketServer:
     """Unix domain socket server for CLI ↔ MCP server IPC.
 
@@ -281,17 +352,43 @@ class SocketServer:
 
     def start(self) -> None:
         """Start the socket server in a background thread."""
-        # Ensure parent directory exists
-        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        # Ensure parent directory exists with 0o700 when owned/created
+        parent = self.socket_path.parent
+        parent_existed = parent.exists()
+        parent.mkdir(parents=True, exist_ok=True)
+        if parent.name == ".key-manager" or not parent_existed:
+            os.chmod(parent, 0o700)
 
-        # Remove stale socket file
-        if self.socket_path.exists():
-            self.socket_path.unlink()
+        # Inspect any existing socket path before unlinking
+        if self.socket_path.exists() or self.socket_path.is_symlink():
+            st = self.socket_path.lstat()
+            if not stat.S_ISSOCK(st.st_mode):
+                raise RuntimeError(
+                    f"Refusing to overwrite non-socket path: {self.socket_path}"
+                )
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                probe.settimeout(0.5)
+                probe.connect(str(self.socket_path))
+            except (ConnectionRefusedError, FileNotFoundError):
+                self.socket_path.unlink(missing_ok=True)
+            else:
+                raise RuntimeError(
+                    f"Socket path is already served by a live process: {self.socket_path}"
+                )
+            finally:
+                probe.close()
 
         self._server_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._server_socket.bind(str(self.socket_path))
-        self._server_socket.listen(5)
-        self._server_socket.settimeout(1.0)  # Allow periodic stop checks
+        try:
+            self._server_socket.bind(str(self.socket_path))
+            os.chmod(self.socket_path, 0o600)
+            self._server_socket.listen(5)
+            self._server_socket.settimeout(1.0)  # Allow periodic stop checks
+        except Exception:
+            self._server_socket.close()
+            self._server_socket = None
+            raise
 
         self._stop_event.clear()
         self._thread = threading.Thread(
@@ -334,6 +431,7 @@ class SocketServer:
     def _handle_connection(self, conn: socket.socket) -> None:
         """Handle a single client connection."""
         try:
+            conn.settimeout(DEFAULT_SOCKET_TIMEOUT)
             # Read length-prefixed message
             data = self._recv_message(conn)
             if not data:
@@ -356,7 +454,7 @@ class SocketServer:
         if not header:
             return None
         length = struct.unpack("!I", header)[0]
-        if length > 1_000_000:  # 1MB sanity limit
+        if length > MAX_MESSAGE_BYTES:  # 1MB sanity limit
             raise ValueError(f"Message too large: {length}")
         return self._recv_exact(conn, length)
 
@@ -377,12 +475,32 @@ class SocketServer:
 
     def _dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
         """Dispatch a request to the appropriate handler."""
-        action = request.get("action", "")
+        if not isinstance(request, dict) or not isinstance(request.get("action"), str):
+            return {
+                "ok": False,
+                "error": "Invalid request: expected dict with string action",
+            }
+
+        action = request["action"]
 
         if action == "load":
-            service = request["service"]
-            value = base64.b64decode(request["value"])
+            try:
+                service = validate_service_name(request.get("service"))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+
+            raw_val = request.get("value")
+            if not isinstance(raw_val, str):
+                return {"ok": False, "error": "Invalid value: expected base64 string"}
+            try:
+                value = base64.b64decode(raw_val, validate=True)
+            except (binascii.Error, ValueError):
+                return {"ok": False, "error": "Invalid base64 credential value"}
+
             ttl = request.get("ttl", 14400)
+            if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0:
+                return {"ok": False, "error": "Invalid ttl: must be a positive integer"}
+
             entry = self.store.load(service, value, ttl)
             return {
                 "ok": True,
@@ -392,7 +510,10 @@ class SocketServer:
             }
 
         elif action == "unload":
-            service = request["service"]
+            try:
+                service = validate_service_name(request.get("service"))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             removed = self.store.unload(service)
             return {"ok": True, "removed": removed}
 
@@ -405,7 +526,10 @@ class SocketServer:
             return {"ok": True, "credentials": entries}
 
         elif action == "is_unlocked":
-            service = request["service"]
+            try:
+                service = validate_service_name(request.get("service"))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
             unlocked = self.store.is_unlocked(service)
             entry = self.store.get(service)
             result: dict[str, Any] = {
@@ -428,8 +552,13 @@ class SocketServer:
 class SocketClient:
     """Client for communicating with the key-manager socket server."""
 
-    def __init__(self, socket_path: Path = DEFAULT_SOCKET_PATH) -> None:
+    def __init__(
+        self,
+        socket_path: Path = DEFAULT_SOCKET_PATH,
+        timeout: float = DEFAULT_SOCKET_TIMEOUT,
+    ) -> None:
         self.socket_path = socket_path
+        self.timeout = timeout
 
     def _send_request(self, request: dict[str, Any]) -> dict[str, Any]:
         """Send a request and receive a response."""
@@ -441,6 +570,7 @@ class SocketClient:
 
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
+            sock.settimeout(self.timeout)
             sock.connect(str(self.socket_path))
             # Send length-prefixed request
             data = json.dumps(request).encode()
@@ -451,6 +581,8 @@ class SocketClient:
             if not header:
                 raise ConnectionError("No response from server")
             length = struct.unpack("!I", header)[0]
+            if length > MAX_MESSAGE_BYTES:
+                raise ValueError(f"Response too large: {length}")
             response_data = self._recv_exact(sock, length)
             if not response_data:
                 raise ConnectionError("Incomplete response from server")
