@@ -24,7 +24,7 @@ charter:
   charter_hash: 07290bf95054dc067945bdd292275b69e3500d48b079a174a2d2dbea17867cbe
 status: STAGED_FOR_AUDIT
 approved_at: '2026-12-06T21:41:23.087223Z'
-github_pr: null
+github_pr: 3
 work_orders:
 - id: WO-03.1
   slug: wo1-plugin-bundle
