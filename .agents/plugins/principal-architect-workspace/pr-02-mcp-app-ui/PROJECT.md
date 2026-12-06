@@ -34,21 +34,21 @@ work_orders:
   complexity: standard
   status: COMPLETED
   attempts: 1
-  commit_sha: 1e9dfe56932a57c43bf8e383d6d298a5f892d3fe
+  commit_sha: 91174a6bafe018b5512639d8fc2f6e8a7b25623f
 - id: WO-02.2
   slug: wo2-vault-console-app
   title: Implement Full Vault Console MCP App (ui://key-manager/vault.html)
   complexity: architect
   status: COMPLETED
   attempts: 1
-  commit_sha: 91174a6bafe018b5512639d8fc2f6e8a7b25623f
+  commit_sha: d0d1a18f8ab2c8b022290ab06cd8dc5b2e127a47
 - id: WO-02.3
   slug: wo3-unlock-card-app
   title: Implement Inline Chat Unlock Card MCP App (ui://key-manager/unlock-card.html)
   complexity: standard
   status: COMPLETED
   attempts: 1
-  commit_sha: d0d1a18f8ab2c8b022290ab06cd8dc5b2e127a47
+  commit_sha: 89a01dca989f5a6f415f312928b5384a0c59b737
 - id: WO-02.4
   slug: wo4-ui-assets-packaging-and-tests
   title: Finalize UI Asset Loader, Package Data Config, and Bundle/CSP Verification
@@ -56,7 +56,7 @@ work_orders:
   complexity: standard
   status: COMPLETED
   attempts: 1
-  commit_sha: 89a01dca989f5a6f415f312928b5384a0c59b737
+  commit_sha: c6e0698ca8b25f160616de3514ce6a7147586576
 ---
 
 # PR-02 — Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card)

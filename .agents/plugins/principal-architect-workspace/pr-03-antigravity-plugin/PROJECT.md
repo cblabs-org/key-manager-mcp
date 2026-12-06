@@ -32,21 +32,21 @@ work_orders:
   complexity: standard
   status: COMPLETED
   attempts: 1
-  commit_sha: 11d12d57a2349fe35fe21f513bc869a6c5fb7c3b
+  commit_sha: 67d5b346ad4be09aeb909431a5aa9f56930b248a
 - id: WO-03.2
   slug: wo2-install-migration-script
   title: Implement Plugin Installer & Safe mcp_config.json Migration Script
   complexity: standard
   status: COMPLETED
   attempts: 1
-  commit_sha: 67d5b346ad4be09aeb909431a5aa9f56930b248a
+  commit_sha: 879c2b7848b5d8ee9028aa33751d7c6ad6fbf579
 - id: WO-03.3
   slug: wo3-docs-and-plugin-tests
   title: Update README.md & Add Plugin Manifest / Migration Unit Tests
   complexity: standard
   status: COMPLETED
   attempts: 1
-  commit_sha: 879c2b7848b5d8ee9028aa33751d7c6ad6fbf579
+  commit_sha: b8ac3beb2cb1e92d66daaa2238e6835714763277
 ---
 
 # PR-03 — Antigravity Plugin Packaging, Skill, Logo, Docs & Install Script
