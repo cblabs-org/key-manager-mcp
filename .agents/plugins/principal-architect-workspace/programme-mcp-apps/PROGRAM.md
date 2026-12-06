@@ -71,7 +71,7 @@ prs:
   - tests/test_ui_assets.py
   required_skills:
   - mcp-app-development
-  status: PLANNED
+  status: GRADUATED
   github_pr: null
 ---
 

@@ -40,12 +40,14 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
+| [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
 
 ## key_manager/ui_dist/**
 
 | Project | Scope | Context |
 |---|---|---|
 | [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
+| [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
 
 ## key_manager/ui_assets.py
 
@@ -76,3 +78,21 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-03-antigravity-plugin](../pr-03-antigravity-plugin/PROJECT.md) | Antigravity Plugin Packaging, Skill, Logo, Docs & Install Script | [PROJECT.md](../pr-03-antigravity-plugin/PROJECT.md) |
+
+## key_manager/server.py
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
+
+## tests/test_server.py
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
+
+## tests/test_ui_assets.py
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |

@@ -22,7 +22,7 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: 31a41f7796daaf6843b1bef459237df57d39bcfc0229de7d314d4057f83377dd
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-06T22:22:23.651747Z'
 github_pr: 4
 work_orders:
@@ -74,3 +74,22 @@ Single Work Order (`WO-04.1`) covering both the backend `structured_output=False
 | `WO-04.1` | [Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping](wo1-fix-km-app-structured-output/WORKORDER.md) | `standard` | `key_manager/server.py`, `ui/src/shared/app-client.ts`, `ui/src/shared/app-client.test.ts`, `ui/src/vault/main.ts`, `key_manager/ui_dist/**`, `tests/test_server.py`, `tests/test_ui_assets.py` | `PENDING` |
 
 ## 4. Outcome & Session Log
+
+| Date | Role | Action | Notes |
+|---|---|---|---|
+| 2026-12-06 | `pa` | Authored `WO-04.1` plan and approved PR-04 | `pa pr approve-plan PR-04`; Part I Charter preserved untouched. |
+| 2026-12-06 | `engineer` | Completed `WO-04.1` (`cbb42da`) | `structured_output=False` on all 6 `km_app_*` tools, defensive `extensions`/`experimental` capability check, `extractToolPayload` & `vault/main.ts` unwrapping, rebuilt `ui_dist` bundles; `npm test` (37/37) + `pytest` (294/294) passed (`rcpt_e890f6d4b698`). |
+| 2026-12-06 | `auditor` | Round 1 Cold-Firewall Audit — `APPROVED` | Audited `6cdc0a8` (GitHub PR #4); 0 blocking, 0 non-blocking findings; full verification floor passed (37 Vitest + 294 pytest). |
+| 2026-12-06 | `pa` | Graduated `PR-04` | `pa pr graduate PR-04`. |
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-04` / `pr-04-fix-mcp-app-structured-output` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-06
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`6cdc0a88160f`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-04.1 | COMPLETED | 3 | `1db4f8093ed7` |
+<!-- pa:graduation-summary end -->
