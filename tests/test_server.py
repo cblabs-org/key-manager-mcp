@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from mcp.types import CallToolResult
+from mcp.server.mcpserver.context import Context
+from mcp.types import CallToolResult, ClientCapabilities
 
 from key_manager import server
 from key_manager.manifest import AuthConfig, Manifest, ServiceConfig, ServiceType
@@ -188,6 +189,7 @@ def test_tool_metadata_for_mcp_apps():
     for name in app_tools:
         tool = by_name[name]
         assert tool.meta == {"ui": {"visibility": ["app"]}}
+        assert tool.output_schema is None
         assert "ctx" not in tool.input_schema.get("properties", {})
 
 
@@ -1062,3 +1064,144 @@ def test_km_app_lock_and_remove_edge_cases(isolated_server):
         "deleted_vault_file": False,
     }
     assert isolated_server.vault.exists("demo-api") is True
+
+
+def _mcp_call_context(
+    *,
+    extensions: dict | None = None,
+    experimental: dict | None = None,
+) -> Context:
+    """Build an MCP Context carrying ClientCapabilities for MCPServer.call_tool."""
+    caps = ClientCapabilities(extensions=extensions, experimental=experimental)
+    req_ctx = SimpleNamespace(session=SimpleNamespace(client_capabilities=caps))
+    return Context(mcp_server=server.mcp, request_context=req_ctx)
+
+
+@pytest.mark.parametrize(
+    "tool_name,arguments",
+    [
+        ("km_app_state", {}),
+        ("km_app_unlock", {"service": "demo-api", "password": "pw"}),
+        ("km_app_lock", {"service": "demo-api"}),
+        ("km_app_add_service", {"service": "new-svc", "type": "secret"}),
+        (
+            "km_app_import_secret",
+            {"service": "demo-api", "secret_value": "sec", "vault_password": "pw"},
+        ),
+        ("km_app_remove_service", {"service": "demo-api"}),
+    ],
+)
+@pytest.mark.parametrize(
+    "bad_context",
+    [
+        None,
+        _mcp_call_context(extensions=None, experimental=None),
+        _mcp_call_context(extensions={"other/ext": {}}, experimental=None),
+        _mcp_call_context(extensions=None, experimental={"other/ext": {}}),
+    ],
+)
+def test_km_app_call_tool_rejects_non_ui_clients(
+    isolated_server, monkeypatch, tool_name, arguments, bad_context
+):
+    """All 6 km_app_* tools called via server.mcp.call_tool reject non-UI callers."""
+    called = False
+
+    def _boom(*_a, **_kw):
+        nonlocal called
+        called = True
+        raise AssertionError("Vault/Manifest/Store must not be accessed")
+
+    monkeypatch.setattr(isolated_server.vault, "load", _boom)
+    monkeypatch.setattr(isolated_server.vault, "store", _boom)
+    monkeypatch.setattr(isolated_server.manifest, "save", _boom)
+
+    res = asyncio.run(
+        server.mcp.call_tool(tool_name, arguments, context=bad_context)
+    )
+    assert isinstance(res, CallToolResult)
+    assert res.structured_content is None
+    assert len(res.content) == 1
+    data = json.loads(res.content[0].text)
+    assert data["ok"] is False
+    assert "UI client required" in data["error"]
+    assert called is False
+
+
+@pytest.mark.parametrize("cap_field", ["extensions", "experimental"])
+def test_km_app_call_tool_unwrapped_json_for_ui_clients(isolated_server, cap_field):
+    """All 6 km_app_* tools via server.mcp.call_tool return structured_content=None and unwrapped JSON."""
+    isolated_server.vault.store("demo-api", b"top-secret-token", "correct-pw")
+    ctx = _mcp_call_context(**{cap_field: {"io.modelcontextprotocol/ui": {}}})
+
+    state_res = asyncio.run(server.mcp.call_tool("km_app_state", {}, context=ctx))
+    assert state_res.structured_content is None
+    state_data = json.loads(state_res.content[0].text)
+    assert "services" in state_data
+    assert state_data["total_count"] == 4
+
+    unlock_res = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_unlock",
+            {"service": "demo-api", "password": "correct-pw", "ttl": "2h"},
+            context=ctx,
+        )
+    )
+    assert unlock_res.structured_content is None
+    unlock_data = json.loads(unlock_res.content[0].text)
+    assert unlock_data["ok"] is True
+    assert unlock_data["entry"]["service"] == "demo-api"
+    assert unlock_data["entry"]["status"] == "unlocked"
+
+    lock_res = asyncio.run(
+        server.mcp.call_tool("km_app_lock", {"service": "demo-api"}, context=ctx)
+    )
+    assert lock_res.structured_content is None
+    lock_data = json.loads(lock_res.content[0].text)
+    assert lock_data == {"ok": True, "removed": True, "count": 1}
+
+    add_res = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_add_service",
+            {
+                "service": f"added-{cap_field}",
+                "type": "secret",
+                "description": "Added via call_tool",
+            },
+            context=ctx,
+        )
+    )
+    assert add_res.structured_content is None
+    add_data = json.loads(add_res.content[0].text)
+    assert add_data["ok"] is True
+    assert add_data["entry"]["service"] == f"added-{cap_field}"
+
+    import_res = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_import_secret",
+            {
+                "service": f"added-{cap_field}",
+                "secret_value": "rotated-secret-value",
+                "vault_password": "pw",
+            },
+            context=ctx,
+        )
+    )
+    assert import_res.structured_content is None
+    import_data = json.loads(import_res.content[0].text)
+    assert import_data["ok"] is True
+    assert import_data["entry"]["has_vault_file"] is True
+
+    remove_res = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_remove_service",
+            {"service": f"added-{cap_field}", "delete_vault_file": True},
+            context=ctx,
+        )
+    )
+    assert remove_res.structured_content is None
+    remove_data = json.loads(remove_res.content[0].text)
+    assert remove_data == {
+        "ok": True,
+        "service": f"added-{cap_field}",
+        "deleted_vault_file": True,
+    }

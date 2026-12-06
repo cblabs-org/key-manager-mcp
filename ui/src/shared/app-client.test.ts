@@ -1,6 +1,6 @@
 import type { App } from "@modelcontextprotocol/ext-apps";
 import { describe, expect, it, vi } from "vitest";
-import { createKeyManagerClient } from "./app-client";
+import { createKeyManagerClient, extractToolPayload } from "./app-client";
 
 interface MockAppStub {
   ontoolinput?: (params: unknown) => void;
@@ -198,5 +198,70 @@ describe("KeyManagerAppClient", () => {
     expect(await client.toggleAuxPaneFile("relative/path.yaml")).toMatchObject({
       ok: false,
     });
+  });
+
+  it("defensively unwraps mcp v2.x { result: '<json>' } structuredContent envelopes", async () => {
+    const statePayload = {
+      services: [],
+      audit_log: [],
+      manifest_path: "/Users/test/.key-manager/manifest.yaml",
+      unlocked_count: 0,
+      total_count: 0,
+    };
+    expect(
+      extractToolPayload({
+        structuredContent: { result: JSON.stringify(statePayload) },
+      }),
+    ).toEqual(statePayload);
+
+    const unlockPayload = {
+      ok: true,
+      entry: {
+        service: "demo-api",
+        type: "secret",
+        description: "",
+        status: "unlocked",
+        default_ttl: "4h",
+        has_vault_file: true,
+      },
+    };
+    expect(
+      extractToolPayload({
+        structuredContent: { result: JSON.stringify(unlockPayload) },
+      }),
+    ).toEqual(unlockPayload);
+
+    // Preserves normal structuredContent and falls back gracefully on non-JSON { result: "..." }
+    expect(
+      extractToolPayload({ structuredContent: { result: "not-json" } }),
+    ).toEqual({ result: "not-json" });
+    expect(
+      extractToolPayload({ structuredContent: { result: '{"a":1}', extra: true } }),
+    ).toEqual({ result: '{"a":1}', extra: true });
+    expect(
+      extractToolPayload({ structuredContent: { ok: true } }),
+    ).toEqual({ ok: true });
+
+    // End-to-end through fetchVaultState() and unlockService()
+    const { stub } = createMockApp();
+    const client = createKeyManagerClient(
+      { name: "test", version: "0.1.0" },
+      { app: stub as unknown as App },
+    );
+    await client.connect();
+
+    stub.callServerTool.mockResolvedValueOnce({
+      structuredContent: { result: JSON.stringify(statePayload) },
+      content: [{ type: "text", text: JSON.stringify(statePayload) }],
+    });
+    const state = await client.fetchVaultState();
+    expect(state).toEqual(statePayload);
+
+    stub.callServerTool.mockResolvedValueOnce({
+      structuredContent: { result: JSON.stringify(unlockPayload) },
+      content: [{ type: "text", text: JSON.stringify(unlockPayload) }],
+    });
+    const unlocked = await client.unlockService("demo-api", "pw", "4h");
+    expect(unlocked).toEqual(unlockPayload);
   });
 });

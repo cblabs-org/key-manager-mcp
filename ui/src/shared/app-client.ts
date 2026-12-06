@@ -75,7 +75,22 @@ export function extractToolPayload(result: ToolResultLike): unknown {
     result.structuredContent !== undefined &&
     result.structuredContent !== null
   ) {
-    return result.structuredContent;
+    const sc = result.structuredContent;
+    if (!Array.isArray(sc) && typeof sc === "object") {
+      const keys = Object.keys(sc);
+      if (
+        keys.length === 1 &&
+        keys[0] === "result" &&
+        typeof (sc as { result?: unknown }).result === "string"
+      ) {
+        try {
+          return JSON.parse((sc as { result: string }).result);
+        } catch {
+          return sc;
+        }
+      }
+    }
+    return sc;
   }
 
   const textBlocks = (result.content ?? [])

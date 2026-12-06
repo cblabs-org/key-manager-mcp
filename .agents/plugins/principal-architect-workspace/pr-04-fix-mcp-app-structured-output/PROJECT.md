@@ -30,9 +30,9 @@ work_orders:
   slug: wo1-fix-km-app-structured-output
   title: Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 1db4f8093ed7abbe843911b1804fe43d80354fc6
 ---
 
 # PR-04 — Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping

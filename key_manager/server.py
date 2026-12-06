@@ -212,9 +212,13 @@ def _require_ui_client(ctx: Context | None) -> str | None:
     except (ValueError, AttributeError):
         caps = None
 
-    extensions = getattr(caps, "extensions", None) if caps is not None else None
-    if isinstance(extensions, dict) and UI_EXTENSION_ID in extensions:
-        return None
+    if caps is not None:
+        extensions = getattr(caps, "extensions", None)
+        if isinstance(extensions, dict) and UI_EXTENSION_ID in extensions:
+            return None
+        experimental = getattr(caps, "experimental", None)
+        if isinstance(experimental, dict) and UI_EXTENSION_ID in experimental:
+            return None
 
     return json.dumps({"ok": False, "error": _UI_CLIENT_REQUIRED_ERROR})
 
@@ -958,7 +962,7 @@ async def ssh_command(
 # ---------------------------------------------------------------------------
 # App-Only Tools (Capability-Gated to io.modelcontextprotocol/ui)
 # ---------------------------------------------------------------------------
-@mcp.tool(meta={"ui": {"visibility": ["app"]}})
+@mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})
 async def km_app_state(ctx: Context | None = None) -> str:
     """Return full non-secret vault state and audit log for the MCP App UI."""
     denied = _require_ui_client(ctx)
@@ -969,7 +973,7 @@ async def km_app_state(ctx: Context | None = None) -> str:
     return json.dumps(_build_vault_state(), indent=2)
 
 
-@mcp.tool(meta={"ui": {"visibility": ["app"]}})
+@mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})
 async def km_app_unlock(
     service: str,
     password: str,
@@ -1071,7 +1075,7 @@ async def km_app_unlock(
     })
 
 
-@mcp.tool(meta={"ui": {"visibility": ["app"]}})
+@mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})
 async def km_app_lock(
     service: str | None = None,
     all: bool = False,
@@ -1115,7 +1119,7 @@ async def km_app_lock(
     })
 
 
-@mcp.tool(meta={"ui": {"visibility": ["app"]}})
+@mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})
 async def km_app_add_service(
     service: str,
     type: str,
@@ -1218,7 +1222,7 @@ async def km_app_add_service(
     return json.dumps({"ok": True, "entry": _service_summary(config)})
 
 
-@mcp.tool(meta={"ui": {"visibility": ["app"]}})
+@mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})
 async def km_app_import_secret(
     service: str,
     secret_value: str,
@@ -1275,7 +1279,7 @@ async def km_app_import_secret(
     return json.dumps({"ok": True, "entry": _service_summary(svc)})
 
 
-@mcp.tool(meta={"ui": {"visibility": ["app"]}})
+@mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})
 async def km_app_remove_service(
     service: str,
     delete_vault_file: bool = False,

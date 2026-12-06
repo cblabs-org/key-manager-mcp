@@ -931,13 +931,11 @@ async function main(): Promise<void> {
           return;
         }
 
-        let raw: unknown = result.structuredContent;
-        if (raw === undefined || raw === null) {
-          try {
-            raw = extractToolPayload(result as ToolResultLike);
-          } catch {
-            raw = null;
-          }
+        let raw: unknown = null;
+        try {
+          raw = extractToolPayload(result as ToolResultLike);
+        } catch {
+          raw = null;
         }
 
         const parsed = OpenVaultPayloadSchema.safeParse(raw);
