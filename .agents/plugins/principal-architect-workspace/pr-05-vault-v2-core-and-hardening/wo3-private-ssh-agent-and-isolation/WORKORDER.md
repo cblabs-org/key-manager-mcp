@@ -4,7 +4,7 @@ wo_id: WO-05.3
 pr_id: PR-05
 title: Isolated Private SSH Agent Lifecycle & In-Memory Vault Key Loading
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/ssh.py
 - tests/test_ssh.py
@@ -26,7 +26,20 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 670b35ceb48269386784cf063f7e8e1dd5a34000c2ab484bb1df006efc4634a1
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 2
+  receipt_id: rcpt_3b38667e78e8
+  commit_sha: a33553860d9cc080f90ffd896ae0cc0ed69baa73
+  files_modified:
+  - key_manager/ssh.py
+  - tests/test_ssh.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 370 passed in 23.60s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-05.3 — Isolated Private SSH Agent Lifecycle & In-Memory Vault Key Loading
@@ -140,4 +153,25 @@ Upgrade `key_manager/ssh.py` to manage an isolated `PrivateSshAgent` subprocess 
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+1. **Cross-Platform Ephemeral Askpass & Isolated SSH Helpers (`key_manager/ssh.py`):**
+   - Imported `secure_chmod_file` and `secure_mkdir` from `key_manager.platform_sec` and defined `DEFAULT_PRIVATE_SSH_SOCKET` (`~/.key-manager/ssh-agent.sock`) and `_WIN_ASKPASS_SCRIPT`.
+   - Updated `_sanitize_error` to redact both `passphrase` and private-key material (PEM `PRIVATE KEY` blocks via regex and UTF-8 decoded trimmed lines of length `>= 6`) with `"[REDACTED]"`.
+   - Extended `remove_ssh_key` and `add_ssh_key_with_askpass` with optional keyword-only `auth_sock` while preserving 100% backward compatibility when `auth_sock is None`; added cross-platform `_ephemeral_askpass_script` selecting `askpass.bat` on Windows (`os.name == "nt"`) and `askpass.sh` on POSIX with `0o700` permissions and `finally:` cleanup.
+   - Added `add_ssh_key_from_memory` (`ssh-add -t <ttl> -` piping `bytes(private_key_bytes)` via `input=` without writing private keys to disk, requiring non-empty `auth_sock`) and `remove_all_ssh_keys` (`ssh-add -D` strictly requiring an explicit non-empty `auth_sock`).
+2. **Isolated `PrivateSshAgent` Subprocess Manager (`key_manager/ssh.py`):**
+   - Implemented `PrivateSshAgent` with lazy thread-safe `ensure_started()`, `build_ssh_env()`, `load_key_file()`, `load_key_bytes()`, `unload_service()` (per-service `ssh-add -d -` public-key removal with `remove_ssh_key` fallback), `unload_all()`, and `stop()`.
+   - Enforced POSIX `0o700` parent directory and `0o600` socket permissions, `> 100`-byte `AF_UNIX` path fallback to `/tmp/km-ssh-*/agent.sock`, non-socket regular-file/symlink refusal (`RuntimeError`), and Windows private named-pipe isolation (`\\.\pipe\km-ssh-agent-<pid>-<rand>` rather than global `\\.\pipe\openssh-ssh-agent`).
+3. **Unit & Real `ssh-agent` Integration Tests (`tests/test_ssh.py`):**
+   - Preserved all existing `TestRemoveSshKey` and `TestAddSshKeyWithAskpass` tests and added tests for `auth_sock` isolation, `remove_all_ssh_keys`, `add_ssh_key_from_memory` (including mocked Windows `askpass.bat` and key-line/passphrase redaction), `PrivateSshAgent` non-socket refusal, Windows named-pipe isolation, `build_ssh_env`, and a real local `ssh-agent` integration test verifying `0o600` socket creation, in-memory + passphrase-protected key loading, selective per-service unloading, global `SSH_AUTH_SOCK` preservation, and clean `stop()`.
+
+### Verification Results
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`: **370 passed** (0 failures, 0 regressions).
+
+### Distillation Notes
+- **decisions_made:**
+  - Used `_NATIVE_PATH_CLS = type(Path("."))` via `_as_path()` throughout `key_manager/ssh.py` so monkeypatching `os.name == "nt"` on POSIX never triggers `NotImplementedError: cannot instantiate 'WindowsPath' on your system` when constructing paths or private Windows named-pipe targets.
+  - Used `threading.RLock()` on `PrivateSshAgent` so multi-step operations (`load_key_file`, `load_key_bytes`) hold the lock across `ensure_started()`, key loading, and public-key diffing without deadlocking or racing against `stop()`.
+  - Checked `self._configured_socket_path` for non-socket files/symlinks prior to the `> 100`-byte `AF_UNIX` fallback so a regular file at a deep configured socket path is still rejected rather than silently bypassed.
+- **dead_ends:**
+  - Initially `test_refuses_to_overwrite_non_socket_regular_file` placed the dummy file directly under pytest's `tmp_path` (> 100 bytes on macOS), which triggered the short-path fallback before checking `bind_sock`; resolved by checking `_configured_socket_path` before fallback and testing both `< 100`-byte and `> 100`-byte regular-file paths.

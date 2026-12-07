@@ -44,9 +44,9 @@ work_orders:
   slug: wo3-private-ssh-agent-and-isolation
   title: Isolated Private SSH Agent Lifecycle & In-Memory Vault Key Loading
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 2
+  commit_sha: a33553860d9cc080f90ffd896ae0cc0ed69baa73
 - id: WO-05.4
   slug: wo4-server-v2-tools-and-enforcement
   title: MCP Server v2 Policy/MAC Enforcement, Command Allowlisting & App Tools
