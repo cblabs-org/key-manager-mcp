@@ -40,9 +40,9 @@ work_orders:
   title: MacOSTouchIDProvider Split-Key UnlockProvider, Headless Detection & ProviderRegistry
     Wiring
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 5
+  commit_sha: 9b3d5ec32363491efdbfdc696e8c06ce6ed8e2c0
 - id: WO-06.3
   slug: wo3-system-sleep-lifecycle-monitor
   title: System-Sleep vs. Screen-Lock Lifecycle Monitor & Server Wake Auto-Lock Integration

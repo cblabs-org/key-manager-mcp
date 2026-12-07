@@ -201,9 +201,11 @@ class TestProviderRegistry:
 
     def test_discover_default_providers_ignores_missing_modules(self):
         registry = ProviderRegistry()
-        registry.discover_default_providers()
-        # In PR-05 (before PR-06/07), none of the concrete platform modules exist yet,
-        # and no mock providers may ever be auto-registered.
+        # Hermetic: use a platform with no installed built-in providers (macOS
+        # Touch ID is Darwin-only since PR-06) so the real helper is never run.
+        registry.discover_default_providers(platform_name="linux")
+        # Missing provider modules are skipped and no mock providers may ever be
+        # auto-registered.
         assert registry.probe_all() == []
 
 

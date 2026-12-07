@@ -5,11 +5,12 @@ pr_id: PR-06
 title: MacOSTouchIDProvider Split-Key UnlockProvider, Headless Detection & ProviderRegistry
   Wiring
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/providers/macos.py
 - key_manager/providers/__init__.py
 - tests/test_macos_provider.py
+- tests/test_providers_base.py
 forbidden_files:
 - native/macos/km-darwin-auth.swift
 - key_manager/macos_helper.py
@@ -22,8 +23,23 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
   -m pytest -v
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: fc54c3d08b6ebe9fba20ed278114a933794cfe90487cfcfbd4aaf09f2a338501
-completion: null
+spec_hash: 0e1c9af8f755b06e98542b65fabed462fa70f560fe97f85c7996479443adfdfc
+completion:
+  status: COMPLETED
+  attempt_num: 5
+  receipt_id: rcpt_473ec704806e
+  commit_sha: 9b3d5ec32363491efdbfdc696e8c06ce6ed8e2c0
+  files_modified:
+  - key_manager/providers/__init__.py
+  - key_manager/providers/macos.py
+  - tests/test_macos_provider.py
+  - tests/test_providers_base.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 533 passed in 29.56s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-06.2 — MacOSTouchIDProvider Split-Key UnlockProvider, Headless Detection & ProviderRegistry Wiring
@@ -38,6 +54,7 @@ Implement `MacOSTouchIDProvider` (`slot_type = "macos_touchid"`, `enforces_user_
   - `key_manager/providers/macos.py`
   - `key_manager/providers/__init__.py`
   - `tests/test_macos_provider.py`
+  - `tests/test_providers_base.py` (PA amendment, esc_8c45d7865e2c: ONLY to update the PR-05 assumption in `TestProviderRegistry::test_discover_default_providers_ignores_missing_modules` so it is hermetic — e.g. pass `platform_name="linux"` and/or monkeypatch the macOS helper — and never runs or compiles the real helper; all other PR-05 assertions must be preserved)
 - **Forbidden files:** `native/macos/km-darwin-auth.swift`, `key_manager/macos_helper.py`, `key_manager/providers/base.py`, `key_manager/server.py`, `key_manager/sleep_monitor.py`, `pyproject.toml`, `.gitignore`, and any file outside `allowed_files`.
 - **Inspect Landed `PR-05` Contracts First:**
   - Read `key_manager/providers/base.py`, `key_manager/providers/__init__.py`, `key_manager/platform_sec.py`, and `key_manager/vault.py` / `key_manager/slots.py` from `PR-05` before editing so `MacOSTouchIDProvider` and `ProviderRegistry` match all landed types (`ProviderStatus`, `UnlockProvider`, `ProviderError`, `UserCancelledError`, `zero_bytes`, and registry registration hooks) and preserve 100% of `PR-05` exports and tests.
@@ -161,4 +178,21 @@ Implement `MacOSTouchIDProvider` (`slot_type = "macos_touchid"`, `enforces_user_
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+1. **`key_manager/providers/macos.py` (new):** `MacOSTouchIDProvider` (`slot_type="macos_touchid"`, `label="Touch ID"`, `enforces_user_presence=True`) with injectable `bin_dir` / `helper_ensurer` / `helper_invoker` / `platform_name` / `environ`, `KEYCHAIN_SERVICE_PREFIX`, and `SHARE_LEN`. `_check_environment` checks for non-Darwin and for headless SSH (`SSH_CONNECTION`/`SSH_CLIENT`/`SSH_TTY`, with a `KM_ALLOW_TOUCHID_OVER_SSH=1` override). `probe()` never raises and degrades to `available=False` with a clear `detail`. `enroll`, `request_tap_share`, `store_session_share`, `load_session_share` and `revoke` follow the spec payloads and timeouts (10 s / 60 s / 15 s). Base64 shares are decoded through `bytearray` buffers that are zeroed in `finally:`, lengths are validated as 32 bytes, and error messages never contain share material. `_raise_for_helper_error` maps the canonical error codes; `revoke` treats `item_not_found` as success and is a no-op off-Darwin. On `load-session`, `interactive_not_allowed` (the cdhash-change-after-rebuild case) maps to a `ProviderError` asking to re-enroll or use the Master Password.
+2. **`key_manager/providers/__init__.py`:** re-exports `MacOSTouchIDProvider`. `_DEFAULT_PROVIDER_IMPORTS` now points at `key_manager.providers.macos` (previously the nonexistent `.macos_touchid`) and is platform-gated (macOS = `darwin`, listed first; Windows Hello = `win32`; FIDO2 = any). `register(provider, *, probe=True)` gains `probe=False`, which validates the declared `enforces_user_presence` attribute instead of probing. `discover_default_providers(*, platform_name=None)` uses `probe=False` and skips providers that fail to construct, so MCP server startup never executes or compiles the helper. Explicit-provider construction and registration from PR-05 are unchanged.
+3. **`tests/test_macos_provider.py` (new, 60 tests):** fully mocked `FakeHelper` with an in-memory Keychain dict. Covers the probe matrix, enroll (both `helper_mode` values, cancel, ID validation, environment refusal), request-tap (reason, fallbacks, every error code, timeout, build error, invalid/wrong-length shares never leaking), the session store/load/revoke round trip with an idempotent revoke, the end-to-end Vault v2 split-key flow with Master Password fallback, and registry wiring (Touch ID registered first on Darwin without any helper call; skipped off-Darwin).
+4. **`tests/test_providers_base.py` (PA amendment esc_8c45d7865e2c):** the default-discovery test now calls `discover_default_providers(platform_name="linux")` so it is hermetic; its other assertions are unchanged.
+
+### Verification Results
+- `.venv/bin/python -m pytest -v`: fully green (see receipt). I also ran the whole suite (minus the WO-06.1 tmp_path smoke tests) with `KEY_MANAGER_DIR` pointed at an empty temp dir: no `bin/` directory was created there, so no other test ensures, compiles or runs the real helper.
+
+### Notes / Deviations
+- Before the amendment, one full pytest run executed the PR-05 discovery test against the real provider. That probe compiled the helper into `~/.key-manager/bin` (`km-darwin-auth`, `.sha256` sidecar, `.swift-module-cache`). It was non-interactive (probe only). Per PA direction these artifacts were left in place.
+- `enroll` does not send `helper_mode` (the spec payload omits it), so the helper defaults to `la_keychain`; the provider records the `helper_mode` reported by the helper.
+- `enroll` checks that any echoed `share_b64` matches the generated share; if the helper does not echo it, the generated share is used.
+
+### Distillation Notes
+- **decisions_made:** registering default providers without a probe (checking the `enforces_user_presence` attribute) keeps server startup free of subprocesses and swiftc; live availability is still checked in `get_available` / `probe_all`. `discover_default_providers` takes a `platform_name` kwarg so tests can be hermetic.
+- **dead_ends:** an unconditional default registration that probes at registration time would compile swiftc during server import/tests, so it was rejected.
+

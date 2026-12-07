@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import importlib
+import sys
 
 from key_manager.providers.base import (
     ProviderError,
@@ -13,9 +14,11 @@ from key_manager.providers.base import (
     UserCancelledError,
     VaultSessionStore,
 )
+from key_manager.providers.macos import MacOSTouchIDProvider
 from key_manager.slots import TAP_SLOT_TYPES
 
 __all__ = [
+    "MacOSTouchIDProvider",
     "ProviderError",
     "ProviderRegistry",
     "ProviderStatus",
@@ -25,10 +28,13 @@ __all__ = [
     "VaultSessionStore",
 ]
 
-_DEFAULT_PROVIDER_IMPORTS: tuple[tuple[str, str], ...] = (
-    ("key_manager.providers.macos_touchid", "MacOSTouchIDProvider"),
-    ("key_manager.providers.fido2_hmac", "Fido2HmacProvider"),
-    ("key_manager.providers.windows_hello", "WindowsHelloProvider"),
+# (module, class, required sys.platform or None for any platform), in priority order.
+# On Darwin, ``MacOSTouchIDProvider`` is registered first as the primary default
+# presence provider.
+_DEFAULT_PROVIDER_IMPORTS: tuple[tuple[str, str, str | None], ...] = (
+    ("key_manager.providers.macos", "MacOSTouchIDProvider", "darwin"),
+    ("key_manager.providers.fido2_hmac", "Fido2HmacProvider", None),
+    ("key_manager.providers.windows_hello", "WindowsHelloProvider", "win32"),
 )
 
 
@@ -41,12 +47,24 @@ class ProviderRegistry:
             for provider in providers:
                 self.register(provider)
 
-    def register(self, provider: UnlockProvider) -> None:
-        """Register an ``UnlockProvider`` after verifying slot type and user presence."""
+    def register(self, provider: UnlockProvider, *, probe: bool = True) -> None:
+        """Register an ``UnlockProvider`` after verifying slot type and user presence.
+
+        With ``probe=False`` (used for built-in default discovery) the provider is
+        not probed at registration time, so server startup never executes or
+        compiles native helpers; instead its declared ``enforces_user_presence``
+        class attribute must be ``True``. Live availability is still checked on
+        every :meth:`get_available` / :meth:`probe_all` call.
+        """
         if provider.slot_type not in TAP_SLOT_TYPES:
             raise ValueError(f"Unsupported tap slot_type: {provider.slot_type!r}")
-        status = provider.probe()
-        if status.available and not status.enforces_user_presence:
+        if probe:
+            status = provider.probe()
+            if status.available and not status.enforces_user_presence:
+                raise ValueError(
+                    f"Provider '{provider.slot_type}' must enforce user presence"
+                )
+        elif getattr(provider, "enforces_user_presence", False) is not True:
             raise ValueError(
                 f"Provider '{provider.slot_type}' must enforce user presence"
             )
@@ -96,12 +114,24 @@ class ProviderRegistry:
                 )
         return statuses
 
-    def discover_default_providers(self) -> None:
-        """Conditionally import and register built-in platform providers if installed."""
-        for module_name, class_name in _DEFAULT_PROVIDER_IMPORTS:
+    def discover_default_providers(self, *, platform_name: str | None = None) -> None:
+        """Conditionally import and register built-in platform providers if installed.
+
+        Providers are registered without probing (no helper execution or
+        compilation at startup) and only on their supported platform. On Darwin
+        ``MacOSTouchIDProvider`` is registered first as the primary default.
+        """
+        platform = platform_name if platform_name is not None else sys.platform
+        for module_name, class_name, required_platform in _DEFAULT_PROVIDER_IMPORTS:
+            if required_platform is not None and platform != required_platform:
+                continue
             try:
                 module = importlib.import_module(module_name)
                 provider_cls = getattr(module, class_name)
-            except ImportError:
+            except (ImportError, AttributeError):
                 continue
-            self.register(provider_cls())
+            try:
+                provider = provider_cls()
+                self.register(provider, probe=False)
+            except Exception:  # never crash server startup on a broken provider
+                continue
