@@ -12,4 +12,8 @@ ui/node_modules/
 ui/dist-tmp/
 ui/dist/
 ui/.vite/
+*.sock
+ipc.token
+ipc.json
+
 

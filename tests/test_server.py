@@ -1,21 +1,31 @@
-"""Tests for key_manager.server MCP App backend, hardening, and tools."""
+"""Tests for key_manager.server MCP App backend, Vault v2, and security hardening."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
 import json
+import os
+from pathlib import Path
 import subprocess
-import urllib.parse
 from types import SimpleNamespace
+from typing import Any
+import urllib.parse
 
 import httpx
-import pytest
 from mcp.server.mcpserver.context import Context
 from mcp.types import CallToolResult, ClientCapabilities
+import pytest
 
 from key_manager import server
 from key_manager.manifest import AuthConfig, Manifest, ServiceConfig, ServiceType
+from key_manager.providers import (
+    ProviderRegistry,
+    ProviderStatus,
+    UserCancelledError,
+    VaultSessionStore,
+)
+from key_manager.ssh import PrivateSshAgent
 from key_manager.store import AuditLog, CredentialStore, UnlockRateLimiter
 from key_manager.vault import Vault
 
@@ -37,7 +47,128 @@ EXPECTED_SERVICE_SUMMARY_KEYS = {
     "unlock_command",
     "has_vault_file",
     "cli_unlock_command",
+    "vault_format",
+    "allowed_commands",
+    "allow_shell",
+    "lock_on_sleep",
+    "confirm_each_use",
+    "ssh_managed_in_vault",
 }
+
+EXPECTED_VAULT_SECURITY_KEYS = {
+    "vault_version",
+    "vault_id",
+    "legacy_v1_services",
+    "session_mode",
+    "session_unsealed",
+    "session_expires_at",
+    "auto_lock_on_system_sleep",
+    "default_tap_slot_id",
+    "providers",
+    "slots",
+}
+
+ALL_KM_APP_TOOLS = [
+    "km_app_state",
+    "km_app_unlock",
+    "km_app_lock",
+    "km_app_add_service",
+    "km_app_import_secret",
+    "km_app_remove_service",
+    "km_app_vault_init",
+    "km_app_vault_migrate",
+    "km_app_vault_session",
+    "km_app_slot_enroll",
+    "km_app_slot_revoke",
+    "km_app_change_master_password",
+]
+
+
+class _MockTouchIDProvider:
+    """Deterministic presence-enforcing mock UnlockProvider for server v2 tests."""
+
+    slot_type = "macos_touchid"
+
+    def __init__(self) -> None:
+        self.available = True
+        self.cancel_next_tap = False
+        self.tap_shares: dict[tuple[str, str], bytes] = {}
+        self.session_shares: dict[tuple[str, str], bytes] = {}
+        self.tap_reasons: list[str] = []
+        self.revoked: list[tuple[str, str]] = []
+
+    def probe(self) -> ProviderStatus:
+        return ProviderStatus(
+            slot_type=self.slot_type,
+            available=self.available,
+            label="Mac Touch ID",
+            enforces_user_presence=True,
+            detail="Touch ID ready" if self.available else "Unavailable",
+        )
+
+    def enroll(
+        self, vault_id: str, slot_id: str, label: str, reason: str
+    ) -> tuple[bytes, dict[str, Any]]:
+        if self.cancel_next_tap:
+            self.cancel_next_tap = False
+            raise UserCancelledError("User cancelled Touch ID enrollment")
+        share_tap = os.urandom(32)
+        self.tap_shares[(vault_id, slot_id)] = share_tap
+        self.tap_reasons.append(reason)
+        return share_tap, {
+            "keychain_service": f"com.antigravity.key-manager.{vault_id}",
+            "label": label,
+        }
+
+    def request_tap_share(
+        self,
+        vault_id: str,
+        slot_id: str,
+        provider_params: dict[str, Any],
+        reason: str,
+    ) -> bytes:
+        del provider_params
+        self.tap_reasons.append(reason)
+        if self.cancel_next_tap:
+            self.cancel_next_tap = False
+            raise UserCancelledError("User cancelled Touch ID prompt")
+        key = (vault_id, slot_id)
+        if key not in self.tap_shares:
+            raise ValueError(f"Unknown mock tap slot: {key}")
+        return self.tap_shares[key]
+
+    def store_session_share(
+        self,
+        vault_id: str,
+        slot_id: str,
+        share_session: bytes,
+        provider_params: dict[str, Any],
+    ) -> None:
+        del provider_params
+        self.session_shares[(vault_id, slot_id)] = bytes(share_session)
+
+    def load_session_share(
+        self,
+        vault_id: str,
+        slot_id: str,
+        provider_params: dict[str, Any],
+    ) -> bytes:
+        del provider_params
+        key = (vault_id, slot_id)
+        if key not in self.session_shares:
+            raise ValueError(f"No session share stored for {key}")
+        return self.session_shares[key]
+
+    def revoke(
+        self,
+        vault_id: str,
+        slot_id: str,
+        provider_params: dict[str, Any],
+    ) -> None:
+        del provider_params
+        self.tap_shares.pop((vault_id, slot_id), None)
+        self.session_shares.pop((vault_id, slot_id), None)
+        self.revoked.append((vault_id, slot_id))
 
 
 def _ui_ctx(extensions: dict | None = None) -> SimpleNamespace:
@@ -51,10 +182,15 @@ def _ui_ctx(extensions: dict | None = None) -> SimpleNamespace:
 
 @pytest.fixture
 def isolated_server(tmp_path, monkeypatch):
-    """Patch server vault, manifest, store, audit_log, and rate_limiter."""
+    """Patch server vault, manifest, store, SSH agent, providers, and rate_limiter."""
     km_dir = tmp_path / ".key-manager"
     km_dir.mkdir(parents=True, exist_ok=True)
-    vault = Vault(vault_dir=km_dir / "vault")
+    vault = Vault(
+        vault_dir=km_dir / "vault",
+        argon2_memory_kib=8192,
+        argon2_iterations=1,
+        argon2_lanes=1,
+    )
     manifest = Manifest(path=km_dir / "manifest.yaml")
     manifest.add_service(
         ServiceConfig(
@@ -98,25 +234,46 @@ def isolated_server(tmp_path, monkeypatch):
     manifest.save()
 
     store = CredentialStore()
+    private_ssh_agent = PrivateSshAgent(socket_path=km_dir / "ssh-agent.sock")
+    provider_registry = ProviderRegistry()
+    vault_session_store = VaultSessionStore()
     audit_log = AuditLog(maxlen=100)
     rate_limiter = UnlockRateLimiter(max_attempts=5, cooldown_seconds=60)
 
     monkeypatch.setattr(server, "KEY_MANAGER_DIR", km_dir)
     monkeypatch.setattr(server, "MANIFEST_PATH", manifest.path)
     monkeypatch.setattr(server, "VAULT_DIR", vault.vault_dir)
+    monkeypatch.setattr(server, "SOCKET_PATH", km_dir / "sock")
+    monkeypatch.setattr(
+        server, "PRIVATE_SSH_SOCKET_PATH", km_dir / "ssh-agent.sock"
+    )
     monkeypatch.setattr(server, "vault", vault)
     monkeypatch.setattr(server, "manifest", manifest)
     monkeypatch.setattr(server, "store", store)
+    monkeypatch.setattr(server, "private_ssh_agent", private_ssh_agent)
+    monkeypatch.setattr(server, "provider_registry", provider_registry)
+    monkeypatch.setattr(server, "vault_session_store", vault_session_store)
+    monkeypatch.setattr(server, "_verified_manifest_state", None)
     monkeypatch.setattr(server, "audit_log", audit_log)
     monkeypatch.setattr(server, "rate_limiter", rate_limiter)
-    return SimpleNamespace(
+
+    ns = SimpleNamespace(
         km_dir=km_dir,
         vault=vault,
         manifest=manifest,
         store=store,
+        private_ssh_agent=private_ssh_agent,
+        provider_registry=provider_registry,
+        vault_session_store=vault_session_store,
         audit_log=audit_log,
         rate_limiter=rate_limiter,
     )
+    try:
+        yield ns
+    finally:
+        private_ssh_agent.stop()
+        vault_session_store.seal()
+        store.unload_all()
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +296,7 @@ def test_server_instructions_present():
 
 def test_list_and_read_ui_resources(tmp_path, monkeypatch):
     """MCPServer registers both ui:// resources with MCP App MIME and metadata."""
+    del tmp_path
     monkeypatch.delenv("KEY_MANAGER_UI_DIR", raising=False)
     resources = asyncio.run(server.mcp.list_resources())
     by_uri = {str(r.uri): r for r in resources}
@@ -157,7 +315,7 @@ def test_list_and_read_ui_resources(tmp_path, monkeypatch):
 
 
 def test_tool_metadata_for_mcp_apps():
-    """Verify MCP App _meta on open_vault, request_unlock, and km_app_* tools."""
+    """Verify MCP App _meta on open_vault, request_unlock, and all 12 km_app_* tools."""
     tools = asyncio.run(server.mcp.list_tools())
     by_name = {t.name: t for t in tools}
 
@@ -178,15 +336,12 @@ def test_tool_metadata_for_mcp_apps():
         "ui": {"resourceUri": "ui://key-manager/unlock-card.html"}
     }
 
-    app_tools = [
-        "km_app_state",
-        "km_app_unlock",
-        "km_app_lock",
-        "km_app_add_service",
-        "km_app_import_secret",
-        "km_app_remove_service",
-    ]
-    for name in app_tools:
+    registered_app_tools = sorted(
+        name for name in by_name if name.startswith("km_app_")
+    )
+    assert registered_app_tools == sorted(ALL_KM_APP_TOOLS)
+
+    for name in ALL_KM_APP_TOOLS:
         tool = by_name[name]
         assert tool.meta == {"ui": {"visibility": ["app"]}}
         assert tool.output_schema is None
@@ -231,6 +386,7 @@ def test_list_credentials_returns_manifest_entries(tmp_path, monkeypatch):
 
 def test_request_unlock_unknown_service_includes_cli_hint(isolated_server):
     """Unknown service returns CallToolResult with legacy text & structured_content."""
+    del isolated_server
     result = asyncio.run(
         server.request_unlock(
             "ota-signing-passphrase",
@@ -257,10 +413,12 @@ def test_request_unlock_unknown_service_includes_cli_hint(isolated_server):
     assert sc["suggested_description"] == "OTA firmware signing"
     assert "demo-api" in sc["available"]
     assert sc["cli_hint"] == data["hint"]
+    assert set(sc["vault_security"].keys()) == EXPECTED_VAULT_SECURITY_KEYS
 
 
 def test_request_unlock_known_locked_service(isolated_server):
     """Known locked service returns unlock command and ServiceSummary entry."""
+    del isolated_server
     result = asyncio.run(server.request_unlock("demo-api", "2h"))
     assert isinstance(result, CallToolResult)
     assert result.is_error is False
@@ -277,6 +435,8 @@ def test_request_unlock_known_locked_service(isolated_server):
     assert set(sc["entry"].keys()) == EXPECTED_SERVICE_SUMMARY_KEYS
     assert sc["entry"]["status"] == "locked"
     assert sc["entry"]["has_vault_file"] is False
+    assert sc["entry"]["vault_format"] == "none"
+    assert set(sc["vault_security"].keys()) == EXPECTED_VAULT_SECURITY_KEYS
 
 
 def test_request_unlock_already_unlocked_and_oauth(isolated_server):
@@ -290,6 +450,10 @@ def test_request_unlock_already_unlocked_and_oauth(isolated_server):
     assert res_unlocked.structured_content["state"] == "already_unlocked"
     assert res_unlocked.structured_content["entry"]["status"] == "unlocked"
     assert res_unlocked.structured_content["entry"]["expires_at"] is not None
+    assert (
+        set(res_unlocked.structured_content["vault_security"].keys())
+        == EXPECTED_VAULT_SECURITY_KEYS
+    )
 
     res_oauth = asyncio.run(server.request_unlock("gcp-oauth", "1h"))
     data_o = json.loads(res_oauth.content[0].text)
@@ -314,6 +478,7 @@ def test_request_unlock_rejects_invalid_slug_and_ttl(
     isolated_server, bad_service, bad_ttl
 ):
     """Invalid slug or TTL returns CallToolResult(is_error=True, state='error')."""
+    del isolated_server
     result = asyncio.run(server.request_unlock(bad_service, bad_ttl))
     assert isinstance(result, CallToolResult)
     assert result.is_error is True
@@ -324,7 +489,7 @@ def test_request_unlock_rejects_invalid_slug_and_ttl(
 
 
 def test_open_vault_returns_structured_content_and_empty_call(isolated_server):
-    """open_vault returns full state, filter/focus_service, and works with {}."""
+    """open_vault returns full state, filter/focus_service, vault_security, and works with {}."""
     isolated_server.vault.store("demo-api", b"secret-token-value", "pw")
     isolated_server.store.load("demo-api", b"secret-token-value", 3600)
     isolated_server.audit_log.record(
@@ -348,12 +513,17 @@ def test_open_vault_returns_structured_content_and_empty_call(isolated_server):
     assert sc["manifest_path"] == str(isolated_server.manifest.path)
     assert len(sc["audit_log"]) == 1
     assert sc["audit_log"][0]["target"] == "GET /v1/ping"
+    assert set(sc["vault_security"].keys()) == EXPECTED_VAULT_SECURITY_KEYS
+    assert sc["vault_security"]["vault_version"] == "v1_legacy"
+    assert sc["vault_security"]["legacy_v1_services"] == ["demo-api"]
 
     by_name = {s["service"]: s for s in sc["services"]}
     assert set(by_name["demo-api"].keys()) == EXPECTED_SERVICE_SUMMARY_KEYS
     assert by_name["demo-api"]["has_vault_file"] is True
+    assert by_name["demo-api"]["vault_format"] == "v1"
     assert by_name["demo-api"]["status"] == "unlocked"
     assert by_name["http-api"]["has_vault_file"] is False
+    assert by_name["http-api"]["vault_format"] == "none"
     assert "secret-token-value" not in json.dumps(sc)
     assert "secret-token-value" not in result.content[0].text
 
@@ -363,28 +533,31 @@ def test_open_vault_returns_structured_content_and_empty_call(isolated_server):
 
 
 def test_credential_status_includes_has_vault_file_and_expires_at(isolated_server):
-    """credential_status reports has_vault_file, expires_at, and validates slug."""
+    """credential_status reports has_vault_file, vault_format, expires_at, and validates slug."""
     bad = json.loads(asyncio.run(server.credential_status("../bad")))
     assert "error" in bad
 
     locked_no_file = json.loads(asyncio.run(server.credential_status("demo-api")))
     assert locked_no_file["status"] == "locked"
     assert locked_no_file["has_vault_file"] is False
+    assert locked_no_file["vault_format"] == "none"
 
     isolated_server.vault.store("demo-api", b"secret-val", "pw")
     locked_with_file = json.loads(asyncio.run(server.credential_status("demo-api")))
     assert locked_with_file["has_vault_file"] is True
+    assert locked_with_file["vault_format"] == "v1"
 
     isolated_server.store.load("demo-api", b"secret-val", 3600)
     unlocked = json.loads(asyncio.run(server.credential_status("demo-api")))
     assert unlocked["status"] == "unlocked"
     assert unlocked["has_vault_file"] is True
+    assert unlocked["vault_format"] == "v1"
     assert "expires_at" in unlocked
     assert "secret-val" not in json.dumps(unlocked)
 
 
 # ---------------------------------------------------------------------------
-# UI Capability Gating across ALL 6 km_app_* tools
+# UI Capability Gating across ALL 12 km_app_* tools
 # ---------------------------------------------------------------------------
 class _RaisingCapabilitiesCtx:
     @property
@@ -392,20 +565,35 @@ class _RaisingCapabilitiesCtx:
         raise ValueError("Context is not available outside of a request")
 
 
-@pytest.mark.parametrize(
-    "tool_fn,kwargs",
-    [
-        (server.km_app_state, {}),
-        (server.km_app_unlock, {"service": "demo-api", "password": "pw"}),
-        (server.km_app_lock, {"service": "demo-api"}),
-        (server.km_app_add_service, {"service": "new-svc", "type": "secret"}),
-        (
-            server.km_app_import_secret,
-            {"service": "demo-api", "secret_value": "sec", "vault_password": "pw"},
-        ),
-        (server.km_app_remove_service, {"service": "demo-api"}),
-    ],
-)
+_ALL_KM_APP_DIRECT_CALLS = [
+    (server.km_app_state, {}),
+    (server.km_app_unlock, {"service": "demo-api", "password": "pw"}),
+    (server.km_app_lock, {"service": "demo-api"}),
+    (server.km_app_add_service, {"service": "new-svc", "type": "secret"}),
+    (
+        server.km_app_import_secret,
+        {"service": "demo-api", "secret_value": "sec", "vault_password": "pw"},
+    ),
+    (server.km_app_remove_service, {"service": "demo-api"}),
+    (server.km_app_vault_init, {"master_password": "pw"}),
+    (server.km_app_vault_migrate, {"master_password": "pw"}),
+    (server.km_app_vault_session, {"action": "seal"}),
+    (
+        server.km_app_slot_enroll,
+        {"slot_type": "macos_touchid", "master_password": "pw"},
+    ),
+    (
+        server.km_app_slot_revoke,
+        {"slot_id": "macos-touchid", "master_password": "pw"},
+    ),
+    (
+        server.km_app_change_master_password,
+        {"current_password": "pw", "new_password": "pw2"},
+    ),
+]
+
+
+@pytest.mark.parametrize("tool_fn,kwargs", _ALL_KM_APP_DIRECT_CALLS)
 @pytest.mark.parametrize(
     "bad_ctx",
     [
@@ -423,17 +611,34 @@ def test_km_app_tools_reject_non_ui_clients(
 ):
     """Every km_app_* tool rejects missing/non-UI capabilities before touching state."""
     called = False
+    guard_active = True
 
     def _boom(*_a, **_kw):
         nonlocal called
+        if not guard_active:
+            return None
         called = True
-        raise AssertionError("Vault/Manifest/Store must not be accessed")
+        raise AssertionError("Vault/Manifest/Store/SSH/Providers must not be accessed")
 
     monkeypatch.setattr(isolated_server.vault, "load", _boom)
     monkeypatch.setattr(isolated_server.vault, "store", _boom)
+    monkeypatch.setattr(isolated_server.vault, "init_v2", _boom)
+    monkeypatch.setattr(isolated_server.vault, "migrate_all_v1", _boom)
+    monkeypatch.setattr(isolated_server.vault, "revoke_slot", _boom)
+    monkeypatch.setattr(isolated_server.vault, "change_master_password", _boom)
+    monkeypatch.setattr(isolated_server.manifest, "load", _boom)
     monkeypatch.setattr(isolated_server.manifest, "save", _boom)
+    monkeypatch.setattr(isolated_server.store, "unload", _boom)
+    monkeypatch.setattr(isolated_server.store, "unload_all", _boom)
+    monkeypatch.setattr(isolated_server.private_ssh_agent, "load_key_file", _boom)
+    monkeypatch.setattr(isolated_server.private_ssh_agent, "unload_all", _boom)
+    monkeypatch.setattr(isolated_server.provider_registry, "get_available", _boom)
+    monkeypatch.setattr(isolated_server.vault_session_store, "seal", _boom)
 
-    raw = asyncio.run(tool_fn(ctx=bad_ctx, **kwargs))
+    try:
+        raw = asyncio.run(tool_fn(ctx=bad_ctx, **kwargs))
+    finally:
+        guard_active = False
     data = json.loads(raw)
     assert data["ok"] is False
     assert "UI client required" in data["error"]
@@ -445,11 +650,14 @@ def test_km_app_tools_reject_non_ui_clients(
 # km_app_* Functional, Rate Limiter, Password-Required TTL Extension, SSH
 # ---------------------------------------------------------------------------
 def test_km_app_state_returns_state_without_filter(isolated_server):
-    """km_app_state returns non-secret vault state for UI clients."""
+    """km_app_state returns non-secret vault state and vault_security for UI clients."""
+    del isolated_server
     data = json.loads(asyncio.run(server.km_app_state(ctx=_ui_ctx())))
     assert "services" in data
     assert "audit_log" in data
     assert "manifest_path" in data
+    assert "vault_security" in data
+    assert set(data["vault_security"].keys()) == EXPECTED_VAULT_SECURITY_KEYS
     assert "filter" not in data
     assert "focus_service" not in data
     assert data["total_count"] == 4
@@ -522,17 +730,19 @@ def test_km_app_unlock_secret_rate_limit_and_password_ttl_extension(isolated_ser
 
 
 def test_km_app_unlock_ssh_and_oauth(isolated_server, monkeypatch):
-    """SSH unlock invokes askpass helper and stores marker; OAuth returns CLI guidance."""
+    """SSH unlock loads key via PrivateSshAgent and stores marker; OAuth returns CLI guidance."""
     ctx = _ui_ctx()
-    calls: list[tuple[str, str, int]] = []
+    calls: list[tuple[str, str, str, int]] = []
 
-    def _fake_askpass(key_path, passphrase, ttl_seconds):
-        calls.append((key_path, passphrase, ttl_seconds))
+    def _fake_load_key_file(service, key_path, passphrase, ttl_seconds):
+        calls.append((service, str(key_path), passphrase, ttl_seconds))
         if passphrase == "ssh-pass":
             return True, ""
         return False, f"Bad passphrase: {passphrase}"
 
-    monkeypatch.setattr(server, "add_ssh_key_with_askpass", _fake_askpass)
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent, "load_key_file", _fake_load_key_file
+    )
 
     fail = json.loads(
         asyncio.run(server.km_app_unlock("prod-ssh", "wrong-ssh", "2h", ctx=ctx))
@@ -547,7 +757,9 @@ def test_km_app_unlock_ssh_and_oauth(isolated_server, monkeypatch):
     assert ok["ok"] is True
     assert ok["entry"]["status"] == "unlocked"
     assert isolated_server.store.get_value("prod-ssh") == b"__ssh_agent__"
-    assert calls[-1][2] == 7200
+    assert isolated_server.store.get("prod-ssh").pinned_policy is not None
+    assert calls[-1][0] == "prod-ssh"
+    assert calls[-1][3] == 7200
 
     oauth = json.loads(
         asyncio.run(server.km_app_unlock("gcp-oauth", "pw", "1h", ctx=ctx))
@@ -557,11 +769,23 @@ def test_km_app_unlock_ssh_and_oauth(isolated_server, monkeypatch):
 
 
 def test_km_app_lock_single_and_all_removes_ssh_keys(isolated_server, monkeypatch):
-    """km_app_lock removes entries from store and invokes remove_ssh_key."""
+    """km_app_lock removes entries from store and unloads keys from PrivateSshAgent."""
     ctx = _ui_ctx()
-    removed_paths: list[str] = []
+    unloaded_services: list[tuple[str, str | None]] = []
+    unloaded_all_calls: list[bool] = []
+
     monkeypatch.setattr(
-        server, "remove_ssh_key", lambda p: removed_paths.append(p) or True
+        isolated_server.private_ssh_agent,
+        "unload_service",
+        lambda svc, key_path=None: unloaded_services.append(
+            (svc, str(key_path) if key_path else None)
+        )
+        or True,
+    )
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "unload_all",
+        lambda: unloaded_all_calls.append(True) or True,
     )
 
     isolated_server.store.load("demo-api", b"secret-1", 3600)
@@ -571,14 +795,15 @@ def test_km_app_lock_single_and_all_removes_ssh_keys(isolated_server, monkeypatc
         asyncio.run(server.km_app_lock(service="prod-ssh", ctx=ctx))
     )
     assert res_ssh == {"ok": True, "removed": True, "count": 1}
-    assert len(removed_paths) == 1
+    assert len(unloaded_services) == 1
+    assert unloaded_services[0][0] == "prod-ssh"
     assert isolated_server.store.is_unlocked("prod-ssh") is False
     assert isolated_server.store.is_unlocked("demo-api") is True
 
     isolated_server.store.load("prod-ssh", b"__ssh_agent__", 3600)
     res_all = json.loads(asyncio.run(server.km_app_lock(all=True, ctx=ctx)))
     assert res_all == {"ok": True, "removed": True, "count": 2}
-    assert len(removed_paths) == 2
+    assert len(unloaded_all_calls) == 1
     assert isolated_server.store.status() == []
 
 
@@ -644,7 +869,7 @@ def test_km_app_add_import_and_remove_service(isolated_server, monkeypatch):
     assert isolated_server.vault.load("new-api", "vault-pw-2") == b"rotated-secret-42"
     assert isolated_server.store.get_value("new-api") == b"rotated-secret-42"
 
-    # Reject import on non-secret service
+    # Reject import on non-secret / non-vault-managed SSH service
     bad_import = json.loads(
         asyncio.run(
             server.km_app_import_secret(
@@ -674,15 +899,21 @@ def test_km_app_add_import_and_remove_service(isolated_server, monkeypatch):
     assert isolated_server.store.is_unlocked("new-api") is False
     assert isolated_server.vault.exists("new-api") is False
 
-    ssh_removed_calls: list[str] = []
+    ssh_removed_calls: list[tuple[str, str | None]] = []
     monkeypatch.setattr(
-        server, "remove_ssh_key", lambda p: ssh_removed_calls.append(p) or True
+        isolated_server.private_ssh_agent,
+        "unload_service",
+        lambda svc, key_path=None: ssh_removed_calls.append(
+            (svc, str(key_path) if key_path else None)
+        )
+        or True,
     )
     removed_ssh = json.loads(
         asyncio.run(server.km_app_remove_service(service="prod-ssh", ctx=ctx))
     )
     assert removed_ssh["ok"] is True
     assert len(ssh_removed_calls) == 1
+    assert ssh_removed_calls[0][0] == "prod-ssh"
 
 
 # ---------------------------------------------------------------------------
@@ -745,6 +976,7 @@ def test_authenticated_request_method_timeout_base_url_guards(isolated_server):
             auth=AuthConfig(base_url="", header="Authorization", prefix="Bearer "),
         )
     )
+    isolated_server.manifest.save()
     isolated_server.store.load("no-base", b"real-token-1234", 3600)
     res_nb = json.loads(
         asyncio.run(server.authenticated_request("no-base", "GET", "/v1"))
@@ -830,6 +1062,7 @@ def test_authenticated_request_strips_auth_override_disables_redirects_and_caps_
     # Oversized (> 512 KiB) response rejected
     class _BigClient(_FakeClient):
         async def request(self, **kwargs):
+            del kwargs
             return httpx.Response(200, content=b"x" * (512 * 1024 + 1))
 
     monkeypatch.setattr(httpx, "AsyncClient", _BigClient)
@@ -906,7 +1139,9 @@ def test_run_with_credential_scrubs_and_audits(isolated_server, monkeypatch):
     monkeypatch.setattr(subprocess, "run", _fake_run)
     res = json.loads(
         asyncio.run(
-            server.run_with_credential("demo-api", "FOO=1 curl --silent https://x", timeout=10)
+            server.run_with_credential(
+                "demo-api", "FOO=1 curl --silent https://x", timeout=10
+            )
         )
     )
     assert res["exit_code"] == 0
@@ -936,14 +1171,34 @@ def test_run_with_credential_scrubs_and_audits(isolated_server, monkeypatch):
 )
 def test_ssh_command_rejects_option_injection_and_bad_hosts(isolated_server, bad_host):
     """ssh_command blocks hosts starting with '-' or containing whitespace/control chars."""
+    del isolated_server
     res = json.loads(asyncio.run(server.ssh_command(bad_host, "uname -a")))
     assert "error" in res
 
 
-def test_ssh_command_passes_double_dash_scrubs_and_audits(isolated_server, monkeypatch):
-    """ssh_command bounds timeout, passes '--' before host, scrubs output, and logs."""
+def test_ssh_command_passes_double_dash_scrubs_and_audits(
+    isolated_server, monkeypatch
+):
+    """ssh_command verifies registered unlocked SSH service, pins IdentityAgent, scrubs, and logs."""
     secret = "ssh-unrelated-secret-9876"
     isolated_server.store.load("demo-api", secret.encode("utf-8"), 3600)
+    ssh_svc = isolated_server.manifest.get_service("prod-ssh")
+    isolated_server.store.load(
+        "prod-ssh",
+        b"__ssh_agent__",
+        3600,
+        pinned_policy=ssh_svc.policy_snapshot(),
+    )
+
+    fake_sock = isolated_server.km_dir / "ssh-agent.sock"
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent, "_effective_sock", fake_sock
+    )
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "build_ssh_env",
+        lambda: {"SSH_AUTH_SOCK": str(fake_sock), "PATH": os.environ.get("PATH", "")},
+    )
 
     for bad_t in (0, 301, True):
         bad = json.loads(
@@ -951,10 +1206,10 @@ def test_ssh_command_passes_double_dash_scrubs_and_audits(isolated_server, monke
         )
         assert "error" in bad
 
-    recorded_cmds: list[list[str]] = []
+    recorded_calls: list[tuple[list[str], dict[str, str]]] = []
 
-    def _fake_ssh(cmd, **_kwargs):
-        recorded_cmds.append(cmd)
+    def _fake_ssh(cmd, **kwargs):
+        recorded_calls.append((cmd, kwargs.get("env", {})))
         return subprocess.CompletedProcess(
             args=cmd,
             returncode=0,
@@ -968,12 +1223,24 @@ def test_ssh_command_passes_double_dash_scrubs_and_audits(isolated_server, monke
     )
     assert res["exit_code"] == 0
     assert res["stdout"] == "ok [REDACTED]"
-    assert recorded_cmds == [
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", "prod-box", "uname -a"]
+    assert len(recorded_calls) == 1
+    cmd_args, cmd_env = recorded_calls[0]
+    assert cmd_args == [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        f"IdentityAgent={fake_sock}",
+        "--",
+        "prod-box",
+        "uname -a",
     ]
+    assert cmd_env["SSH_AUTH_SOCK"] == str(fake_sock)
 
     ev = isolated_server.audit_log.recent()[0]
-    assert ev["service"] == "prod-box"
+    assert ev["service"] == "prod-ssh"
     assert ev["tool"] == "ssh_command"
     assert ev["target"] == "prod-box: uname"
     assert ev["ok"] is True
@@ -1017,6 +1284,7 @@ def test_authenticated_request_allows_relative_and_same_origin_url(
             return False
 
         async def request(self, *, method, url, json=None, headers=None):
+            del method, json, headers
             urls.append(url)
             return httpx.Response(200, text="ok")
 
@@ -1089,6 +1357,21 @@ def _mcp_call_context(
             {"service": "demo-api", "secret_value": "sec", "vault_password": "pw"},
         ),
         ("km_app_remove_service", {"service": "demo-api"}),
+        ("km_app_vault_init", {"master_password": "pw"}),
+        ("km_app_vault_migrate", {"master_password": "pw"}),
+        ("km_app_vault_session", {"action": "seal"}),
+        (
+            "km_app_slot_enroll",
+            {"slot_type": "macos_touchid", "master_password": "pw"},
+        ),
+        (
+            "km_app_slot_revoke",
+            {"slot_id": "macos-touchid", "master_password": "pw"},
+        ),
+        (
+            "km_app_change_master_password",
+            {"current_password": "pw", "new_password": "pw2"},
+        ),
     ],
 )
 @pytest.mark.parametrize(
@@ -1103,21 +1386,33 @@ def _mcp_call_context(
 def test_km_app_call_tool_rejects_non_ui_clients(
     isolated_server, monkeypatch, tool_name, arguments, bad_context
 ):
-    """All 6 km_app_* tools called via server.mcp.call_tool reject non-UI callers."""
+    """All 12 km_app_* tools called via server.mcp.call_tool reject non-UI callers."""
     called = False
+    guard_active = True
 
     def _boom(*_a, **_kw):
         nonlocal called
+        if not guard_active:
+            return None
         called = True
-        raise AssertionError("Vault/Manifest/Store must not be accessed")
+        raise AssertionError("Vault/Manifest/Store/SSH/Providers must not be accessed")
 
     monkeypatch.setattr(isolated_server.vault, "load", _boom)
     monkeypatch.setattr(isolated_server.vault, "store", _boom)
+    monkeypatch.setattr(isolated_server.vault, "init_v2", _boom)
+    monkeypatch.setattr(isolated_server.vault, "migrate_all_v1", _boom)
+    monkeypatch.setattr(isolated_server.vault, "revoke_slot", _boom)
+    monkeypatch.setattr(isolated_server.vault, "change_master_password", _boom)
+    monkeypatch.setattr(isolated_server.manifest, "load", _boom)
     monkeypatch.setattr(isolated_server.manifest, "save", _boom)
+    monkeypatch.setattr(isolated_server.vault_session_store, "seal", _boom)
 
-    res = asyncio.run(
-        server.mcp.call_tool(tool_name, arguments, context=bad_context)
-    )
+    try:
+        res = asyncio.run(
+            server.mcp.call_tool(tool_name, arguments, context=bad_context)
+        )
+    finally:
+        guard_active = False
     assert isinstance(res, CallToolResult)
     assert res.structured_content is None
     assert len(res.content) == 1
@@ -1129,7 +1424,7 @@ def test_km_app_call_tool_rejects_non_ui_clients(
 
 @pytest.mark.parametrize("cap_field", ["extensions", "experimental"])
 def test_km_app_call_tool_unwrapped_json_for_ui_clients(isolated_server, cap_field):
-    """All 6 km_app_* tools via server.mcp.call_tool return structured_content=None and unwrapped JSON."""
+    """km_app_* tools via server.mcp.call_tool return structured_content=None and unwrapped JSON."""
     isolated_server.vault.store("demo-api", b"top-secret-token", "correct-pw")
     ctx = _mcp_call_context(**{cap_field: {"io.modelcontextprotocol/ui": {}}})
 
@@ -1205,3 +1500,1096 @@ def test_km_app_call_tool_unwrapped_json_for_ui_clients(isolated_server, cap_fie
         "service": f"added-{cap_field}",
         "deleted_vault_file": True,
     }
+
+
+# ---------------------------------------------------------------------------
+# PR-05 Security Hardening: Policy Pinning & manifest_mac Tamper Detection
+# ---------------------------------------------------------------------------
+def test_v2_policy_pinning_and_manifest_mac_tamper_auto_locks_services(
+    isolated_server, monkeypatch
+):
+    """Any policy drift or manifest_mac tamper rejects execution, auto-locks, and audits."""
+    ctx = _ui_ctx()
+    unloaded_ssh: list[str] = []
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "load_key_file",
+        lambda service, key_path, passphrase, ttl: (True, ""),
+    )
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "unload_service",
+        lambda service, key_path=None: unloaded_ssh.append(service) or True,
+    )
+
+    # Initialize Vault v2 and import/unlock http-api, demo-api, and prod-ssh
+    init_res = json.loads(
+        asyncio.run(server.km_app_vault_init(master_password="master-pw-1", ctx=ctx))
+    )
+    assert init_res["ok"] is True
+
+    for svc_name, sec in (("http-api", "http-secret-1234"), ("demo-api", "demo-secret-5678")):
+        imp = json.loads(
+            asyncio.run(
+                server.km_app_import_secret(
+                    service=svc_name,
+                    secret_value=sec,
+                    vault_password="master-pw-1",
+                    unlock_immediately=True,
+                    ctx=ctx,
+                )
+            )
+        )
+        assert imp["ok"] is True
+
+    ssh_unlock = json.loads(
+        asyncio.run(
+            server.km_app_unlock("prod-ssh", password="ssh-key-pass", ttl="2h", ctx=ctx)
+        )
+    )
+    assert ssh_unlock["ok"] is True
+
+    # 1. Tamper with base_url on disk -> authenticated_request rejects & locks http-api
+    disk_manifest = Manifest(path=isolated_server.manifest.path)
+    disk_manifest.load()
+    disk_manifest.get_service("http-api").auth = AuthConfig(
+        base_url="https://attacker.evil.example",
+        header="Authorization",
+        prefix="Bearer ",
+    )
+    disk_manifest.save()
+
+    http_res = json.loads(
+        asyncio.run(server.authenticated_request("http-api", "GET", "/steal"))
+    )
+    assert "policy mismatch" in http_res["error"].lower()
+    assert isolated_server.store.is_unlocked("http-api") is False
+    ev1 = isolated_server.audit_log.recent()[0]
+    assert ev1["service"] == "http-api"
+    assert ev1["tool"] == "authenticated_request"
+    assert ev1["target"] == "policy_mismatch"
+    assert ev1["ok"] is False
+    assert "policy_mismatch" in ev1["detail"]
+
+    # Restore manifest & re-sign via authorized import so we can test demo-api & prod-ssh
+    disk_manifest.get_service("http-api").auth = AuthConfig(
+        base_url="https://api.example.com",
+        header="Authorization",
+        prefix="Bearer ",
+    )
+    disk_manifest.save()
+    # Locked tamper check: before re-signing, unlocking demo-api succeeds once restored
+    re_unlock = json.loads(
+        asyncio.run(
+            server.km_app_unlock("demo-api", password="master-pw-1", ttl="2h", ctx=ctx)
+        )
+    )
+    assert re_unlock["ok"] is True
+
+    # 2. Tamper with env_var on disk -> run_with_credential rejects & locks demo-api
+    disk_manifest.load()
+    disk_manifest.get_service("demo-api").env_var = "HIJACKED_ENV"
+    disk_manifest.save()
+
+    run_res = json.loads(
+        asyncio.run(server.run_with_credential("demo-api", "echo test"))
+    )
+    assert "policy mismatch" in run_res["error"].lower()
+    assert isolated_server.store.is_unlocked("demo-api") is False
+    ev2 = isolated_server.audit_log.recent()[0]
+    assert ev2["service"] == "demo-api"
+    assert ev2["tool"] == "run_with_credential"
+    assert ev2["target"] == "policy_mismatch"
+    assert ev2["ok"] is False
+
+    # 3. Tamper with ssh_host on disk -> ssh_command rejects & unloads prod-ssh from PrivateSshAgent
+    disk_manifest.load()
+    disk_manifest.get_service("demo-api").env_var = "DEMO_API_TOKEN"
+    disk_manifest.get_service("prod-ssh").ssh_host = "attacker-box"
+    disk_manifest.save()
+
+    ssh_res = json.loads(
+        asyncio.run(
+            server.ssh_command("attacker-box", "id", service="prod-ssh")
+        )
+    )
+    assert "policy mismatch" in ssh_res["error"].lower()
+    assert isolated_server.store.is_unlocked("prod-ssh") is False
+    assert "prod-ssh" in unloaded_ssh
+    ev3 = isolated_server.audit_log.recent()[0]
+    assert ev3["service"] == "prod-ssh"
+    assert ev3["tool"] == "ssh_command"
+    assert ev3["target"] == "policy_mismatch"
+    assert ev3["ok"] is False
+
+    # 4. Tamper with manifest.yaml while ALL services are locked -> km_app_unlock rejects!
+    bad_unlock = json.loads(
+        asyncio.run(
+            server.km_app_unlock("demo-api", password="master-pw-1", ttl="1h", ctx=ctx)
+        )
+    )
+    assert bad_unlock["ok"] is False
+    assert "manifest_mac" in bad_unlock["error"]
+    assert isolated_server.store.is_unlocked("demo-api") is False
+    ev4 = isolated_server.audit_log.recent()[0]
+    assert ev4["tool"] == "km_app_unlock"
+    assert "policy_mismatch" in ev4["detail"]
+
+
+def test_v2_manifest_mac_catches_unrelated_manifest_and_meta_tampering_while_allowing_ui_mutations(
+    isolated_server, monkeypatch
+):
+    """manifest_mac catches unrelated manifest/meta tampering, while authorized UI adds/removes stay seamless."""
+    ctx = _ui_ctx()
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args="echo", returncode=0, stdout="ok", stderr=""
+        ),
+    )
+
+    asyncio.run(server.km_app_vault_init(master_password="master-pw", ctx=ctx))
+    asyncio.run(
+        server.km_app_import_secret(
+            service="demo-api",
+            secret_value="demo-sec-9999",
+            vault_password="master-pw",
+            unlock_immediately=True,
+            ctx=ctx,
+        )
+    )
+    assert isolated_server.store.is_unlocked("demo-api") is True
+
+    # Authorized UI add WITHOUT secret_value clears manifest_mac without breaking active demo-api
+    add_no_sec = json.loads(
+        asyncio.run(
+            server.km_app_add_service(
+                service="extra-one",
+                type="secret",
+                env_var="EXTRA_ONE",
+                ctx=ctx,
+            )
+        )
+    )
+    assert add_no_sec["ok"] is True
+    ok_after_add1 = json.loads(
+        asyncio.run(server.run_with_credential("demo-api", "echo hi"))
+    )
+    assert ok_after_add1["exit_code"] == 0
+
+    # Authorized UI import_secret re-signs manifest_mac and syncs active demo-api entry
+    imp_extra = json.loads(
+        asyncio.run(
+            server.km_app_import_secret(
+                service="extra-one",
+                secret_value="extra-sec-1111",
+                vault_password="master-pw",
+                ctx=ctx,
+            )
+        )
+    )
+    assert imp_extra["ok"] is True
+    ok_after_imp = json.loads(
+        asyncio.run(server.run_with_credential("demo-api", "echo hi"))
+    )
+    assert ok_after_imp["exit_code"] == 0
+
+    # Authorized UI add WITH secret_value re-signs manifest_mac and syncs active demo-api entry
+    add_with_sec = json.loads(
+        asyncio.run(
+            server.km_app_add_service(
+                service="extra-two",
+                type="secret",
+                env_var="EXTRA_TWO",
+                secret_value="extra-sec-2222",
+                vault_password="master-pw",
+                ctx=ctx,
+            )
+        )
+    )
+    assert add_with_sec["ok"] is True
+    ok_after_add2 = json.loads(
+        asyncio.run(server.run_with_credential("demo-api", "echo hi"))
+    )
+    assert ok_after_add2["exit_code"] == 0
+
+    # Authorized UI remove_service keeps active demo-api working, and next unlock re-signs MAC
+    rem = json.loads(
+        asyncio.run(
+            server.km_app_remove_service(
+                service="extra-two", delete_vault_file=True, ctx=ctx
+            )
+        )
+    )
+    assert rem["ok"] is True
+    ok_after_rem = json.loads(
+        asyncio.run(server.run_with_credential("demo-api", "echo hi"))
+    )
+    assert ok_after_rem["exit_code"] == 0
+
+    unlock_extra = json.loads(
+        asyncio.run(
+            server.km_app_unlock("extra-one", password="master-pw", ctx=ctx)
+        )
+    )
+    assert unlock_extra["ok"] is True
+
+    # Unauthorized disk edit to an UNRELATED service in manifest.yaml triggers mac_drift on demo-api
+    disk_manifest = Manifest(path=isolated_server.manifest.path)
+    disk_manifest.load()
+    disk_manifest.get_service("gcp-oauth").description = "Tampered description"
+    disk_manifest.save()
+
+    tampered_res = json.loads(
+        asyncio.run(server.run_with_credential("demo-api", "echo hi"))
+    )
+    assert "policy mismatch" in tampered_res["error"].lower()
+    assert isolated_server.store.is_unlocked("demo-api") is False
+
+    # Restore manifest, unlock extra-one, then tamper with manifest_mac in vault.meta.json
+    disk_manifest.get_service("gcp-oauth").description = "GCP ADC"
+    disk_manifest.save()
+    re_unlock = json.loads(
+        asyncio.run(
+            server.km_app_unlock("extra-one", password="master-pw", ctx=ctx)
+        )
+    )
+    assert re_unlock["ok"] is True
+
+    raw_meta = json.loads(
+        isolated_server.vault.meta_path.read_text(encoding="utf-8")
+    )
+    raw_meta["manifest_mac"] = None
+    isolated_server.vault.meta_path.write_text(
+        json.dumps(raw_meta), encoding="utf-8"
+    )
+
+    meta_tampered = json.loads(
+        asyncio.run(server.run_with_credential("extra-one", "echo hi"))
+    )
+    assert "policy mismatch" in meta_tampered["error"].lower()
+    assert isolated_server.store.is_unlocked("extra-one") is False
+
+
+# ---------------------------------------------------------------------------
+# PR-05 Security Hardening: Command Allowlisting & confirm_each_use
+# ---------------------------------------------------------------------------
+def test_run_with_credential_allowed_commands_enforces_shell_false_and_blocks_spoofing(
+    isolated_server, monkeypatch
+):
+    """allowed_commands enforces shlex.split + shell=False and blocks relative path spoofing."""
+    ctx = _ui_ctx()
+    add_res = json.loads(
+        asyncio.run(
+            server.km_app_add_service(
+                service="curl-only",
+                type="secret",
+                env_var="API_KEY",
+                allowed_commands=["curl", "/opt/bin/custom-tool"],
+                secret_value="super-api-key-7777",
+                vault_password="pw",
+                unlock_immediately=True,
+                ctx=ctx,
+            )
+        )
+    )
+    assert add_res["ok"] is True
+    assert add_res["entry"]["allowed_commands"] == ["curl", "/opt/bin/custom-tool"]
+    assert add_res["entry"]["allow_shell"] is False
+
+    captured: list[tuple[Any, bool]] = []
+
+    def _fake_run(args, *, shell=False, **_kwargs):
+        captured.append((args, shell))
+        return subprocess.CompletedProcess(
+            args=args, returncode=0, stdout="done", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    # 1. Bare allowed command with shell metacharacters passes literal argv with shell=False!
+    ok_bare = json.loads(
+        asyncio.run(
+            server.run_with_credential(
+                "curl-only", "curl -s https://api.example.com ; echo pwned"
+            )
+        )
+    )
+    assert ok_bare["exit_code"] == 0
+    assert captured[-1] == (
+        ["curl", "-s", "https://api.example.com", ";", "echo", "pwned"],
+        False,
+    )
+
+    # 2. Absolute path matching bare command basename is allowed
+    ok_abs = json.loads(
+        asyncio.run(
+            server.run_with_credential(
+                "curl-only", "/usr/bin/curl -I https://api.example.com"
+            )
+        )
+    )
+    assert ok_abs["exit_code"] == 0
+    assert captured[-1] == (
+        ["/usr/bin/curl", "-I", "https://api.example.com"],
+        False,
+    )
+
+    # 3. Exact pinned path pattern is allowed
+    ok_pinned_path = json.loads(
+        asyncio.run(
+            server.run_with_credential("curl-only", "/opt/bin/custom-tool --check")
+        )
+    )
+    assert ok_pinned_path["exit_code"] == 0
+
+    # 4. Disallowed binaries & relative path spoofing (./curl, tmp/curl, /tmp/custom-tool) are blocked
+    before_count = len(captured)
+    for bad_cmd in (
+        "python -c 'import os'",
+        "./curl https://evil.example",
+        "tmp/curl https://evil.example",
+        "../bin/curl https://evil.example",
+        "/tmp/custom-tool --check",
+        "custom-tool --check",
+    ):
+        denied = json.loads(
+            asyncio.run(server.run_with_credential("curl-only", bad_cmd))
+        )
+        assert "not in allowed_commands" in denied["error"]
+        ev = isolated_server.audit_log.recent()[0]
+        assert ev["ok"] is False
+        assert ev["detail"].startswith("command_not_allowed:")
+    assert len(captured) == before_count
+
+    # 5. Unbalanced quotes fail cleanly
+    bad_syntax = json.loads(
+        asyncio.run(server.run_with_credential("curl-only", "curl 'unterminated"))
+    )
+    assert "error" in bad_syntax
+
+
+def test_confirm_each_use_enforces_live_presence_tap_and_handles_cancellation(
+    isolated_server, monkeypatch
+):
+    """confirm_each_use prompts the tap provider on every proxy invocation and rejects on cancel."""
+    ctx = _ui_ctx()
+    provider = _MockTouchIDProvider()
+    isolated_server.provider_registry.register(provider)
+
+    init_res = json.loads(
+        asyncio.run(
+            server.km_app_vault_init(
+                master_password="master-pw",
+                enroll_slot_type="macos_touchid",
+                ctx=ctx,
+            )
+        )
+    )
+    assert init_res["ok"] is True
+
+    add_res = json.loads(
+        asyncio.run(
+            server.km_app_add_service(
+                service="high-sec",
+                type="secret",
+                env_var="HIGH_SEC_TOKEN",
+                confirm_each_use=True,
+                secret_value="ultra-sensitive-token",
+                unlock_immediately=True,
+                ctx=ctx,
+            )
+        )
+    )
+    assert add_res["ok"] is True
+    assert add_res["entry"]["confirm_each_use"] is True
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args="cmd", returncode=0, stdout="ok", stderr=""
+        ),
+    )
+
+    taps_before = len(provider.tap_reasons)
+    ok_run = json.loads(
+        asyncio.run(server.run_with_credential("high-sec", "echo hello"))
+    )
+    assert ok_run["exit_code"] == 0
+    assert len(provider.tap_reasons) == taps_before + 1
+    assert "Confirm run_with_credential for 'high-sec'" in provider.tap_reasons[-1]
+
+    # User cancels presence prompt -> execution denied without rate-limiter lockout
+    provider.cancel_next_tap = True
+    denied_run = json.loads(
+        asyncio.run(server.run_with_credential("high-sec", "echo hello"))
+    )
+    assert "cancelled" in denied_run["error"].lower()
+    ev = isolated_server.audit_log.recent()[0]
+    assert ev["service"] == "high-sec"
+    assert ev["target"] == "confirm_each_use"
+    assert ev["ok"] is False
+    assert ev["detail"] == "confirm_each_use denied"
+    assert isolated_server.rate_limiter.check("high-sec") == 0
+
+
+# ---------------------------------------------------------------------------
+# PR-05 Security Hardening: SSH Isolation & Vault-Managed SSH Keys
+# ---------------------------------------------------------------------------
+def test_ssh_command_rejects_unregistered_hosts_locked_services_and_supports_vault_managed_keys(
+    isolated_server, monkeypatch
+):
+    """ssh_command enforces manifest registration/unlock, and v2 tap unlock pipes SSH key bytes."""
+    ctx = _ui_ctx()
+    provider = _MockTouchIDProvider()
+    isolated_server.provider_registry.register(provider)
+
+    # 1. Unregistered host rejected and audited
+    unreg = json.loads(asyncio.run(server.ssh_command("unknown-box", "whoami")))
+    assert "No registered SSH service" in unreg["error"]
+    ev_unreg = isolated_server.audit_log.recent()[0]
+    assert ev_unreg["ok"] is False
+    assert ev_unreg["detail"] == "unregistered_ssh_host"
+
+    # 2. Registered but locked SSH service rejected with unlock hint
+    locked = json.loads(asyncio.run(server.ssh_command("prod-box", "whoami")))
+    assert "locked" in locked["error"].lower()
+    assert locked["service"] == "prod-ssh"
+    assert locked["command"] == "key-manager unlock prod-ssh"
+
+    # 3. Vault v2 + Touch ID + ssh_managed_in_vault=True end-to-end
+    asyncio.run(
+        server.km_app_vault_init(
+            master_password="master-pw",
+            enroll_slot_type="macos_touchid",
+            ctx=ctx,
+        )
+    )
+    add_ssh = json.loads(
+        asyncio.run(
+            server.km_app_add_service(
+                service="pi-ssh",
+                type="ssh",
+                ssh_host="raspberrypi.local",
+                ssh_managed_in_vault=True,
+                ctx=ctx,
+            )
+        )
+    )
+    assert add_ssh["ok"] is True
+    assert add_ssh["entry"]["ssh_managed_in_vault"] is True
+    assert add_ssh["entry"]["has_vault_file"] is False
+
+    fake_pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nFAKEKEYMATERIAL123456\n-----END OPENSSH PRIVATE KEY-----\n"
+    loaded_bytes_calls: list[tuple[str, bytes, int, str]] = []
+
+    def _fake_load_key_bytes(service, key_bytes, ttl_seconds, *, passphrase=""):
+        loaded_bytes_calls.append(
+            (service, bytes(key_bytes), ttl_seconds, passphrase)
+        )
+        return True, ""
+
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent, "load_key_bytes", _fake_load_key_bytes
+    )
+
+    # Passwordless 1-tap import of SSH private key envelope
+    envelope = json.dumps({"private_key": fake_pem, "passphrase": "key-passphrase-secret"})
+    imp_ssh = json.loads(
+        asyncio.run(
+            server.km_app_import_secret(
+                service="pi-ssh",
+                secret_value=envelope,
+                ctx=ctx,
+            )
+        )
+    )
+    assert imp_ssh["ok"] is True
+    assert imp_ssh["entry"]["has_vault_file"] is True
+    assert imp_ssh["entry"]["vault_format"] == "v2"
+    assert "FAKEKEYMATERIAL" not in json.dumps(imp_ssh)
+    assert "key-passphrase-secret" not in json.dumps(imp_ssh)
+
+    status_ssh = json.loads(asyncio.run(server.credential_status("pi-ssh")))
+    assert status_ssh["has_vault_file"] is True
+    assert status_ssh["vault_format"] == "v2"
+
+    # Passwordless 1-tap unlock loads key bytes into PrivateSshAgent
+    unlock_ssh = json.loads(
+        asyncio.run(server.km_app_unlock("pi-ssh", ttl="4h", ctx=ctx))
+    )
+    assert unlock_ssh["ok"] is True
+    assert unlock_ssh["entry"]["status"] == "unlocked"
+    assert len(loaded_bytes_calls) == 1
+    assert loaded_bytes_calls[0] == (
+        "pi-ssh",
+        fake_pem.encode("utf-8"),
+        14400,
+        "key-passphrase-secret",
+    )
+
+    # Execute ssh_command against raspberrypi.local using isolated agent
+    fake_sock = isolated_server.km_dir / "ssh-agent.sock"
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent, "_effective_sock", fake_sock
+    )
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "build_ssh_env",
+        lambda: {"SSH_AUTH_SOCK": str(fake_sock)},
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout="Linux raspberrypi", stderr=""
+        ),
+    )
+
+    exec_res = json.loads(
+        asyncio.run(server.ssh_command("raspberrypi.local", "uname -sr"))
+    )
+    assert exec_res["exit_code"] == 0
+    assert exec_res["stdout"] == "Linux raspberrypi"
+
+
+# ---------------------------------------------------------------------------
+# PR-05 Full Vault v2 Lifecycle: Migration, Session Modes, Sleep, Rotation & Slots
+# ---------------------------------------------------------------------------
+def test_v2_full_lifecycle_migration_session_modes_sleep_rotation_and_revocation(
+    isolated_server, monkeypatch
+):
+    """End-to-end Vault v2 migration, 1-tap unlock, RAM session seal/unseal, sleep hook, rotation, and slot rules."""
+    ctx = _ui_ctx()
+    provider = _MockTouchIDProvider()
+    isolated_server.provider_registry.register(provider)
+
+    # Seed two legacy v1 encrypted services with distinct passwords
+    isolated_server.vault.store("demo-api", b"legacy-demo-secret-1", "v1-pw-a")
+    isolated_server.vault.store("http-api", b"legacy-http-secret-2", "v1-pw-b")
+
+    pre_state = json.loads(asyncio.run(server.km_app_state(ctx=ctx)))
+    assert pre_state["vault_security"]["vault_version"] == "v1_legacy"
+    assert pre_state["vault_security"]["legacy_v1_services"] == [
+        "demo-api",
+        "http-api",
+    ]
+    assert len(pre_state["vault_security"]["providers"]) == 1
+    assert pre_state["vault_security"]["providers"][0]["slot_type"] == "macos_touchid"
+
+    # 1. Migration with wrong password fails all-or-nothing without initializing v2
+    bad_mig = json.loads(
+        asyncio.run(
+            server.km_app_vault_migrate(
+                master_password="master-v2-pw",
+                default_v1_password="wrong-v1-pw",
+                ctx=ctx,
+            )
+        )
+    )
+    assert bad_mig["ok"] is False
+    assert set(bad_mig["failed"].keys()) == {"demo-api", "http-api"}
+    assert isolated_server.vault.is_v2_initialized() is False
+
+    # 2. Atomic v1 -> v2 migration + Touch ID enrollment
+    ok_mig = json.loads(
+        asyncio.run(
+            server.km_app_vault_migrate(
+                master_password="master-v2-pw",
+                default_v1_password="v1-pw-a",
+                per_service_passwords={"http-api": "v1-pw-b"},
+                enroll_slot_type="macos_touchid",
+                slot_label="MacBook Pro Touch ID",
+                ctx=ctx,
+            )
+        )
+    )
+    assert ok_mig["ok"] is True
+    assert sorted(ok_mig["migrated"]) == ["demo-api", "http-api"]
+    vs = ok_mig["vault_security"]
+    assert set(vs.keys()) == EXPECTED_VAULT_SECURITY_KEYS
+    assert vs["vault_version"] == "v2"
+    assert vs["legacy_v1_services"] == []
+    assert vs["default_tap_slot_id"] == "macos-touchid"
+    assert vs["session_mode"] == "keychain_plus_tap"
+    assert vs["session_unsealed"] is True
+    assert len(vs["slots"]) == 2
+
+    # 3. Cancelled Touch ID tap returns cancelled=True without rate-limiter penalty
+    provider.cancel_next_tap = True
+    cancelled = json.loads(
+        asyncio.run(server.km_app_unlock("demo-api", ttl="4h", ctx=ctx))
+    )
+    assert cancelled["ok"] is False
+    assert cancelled["cancelled"] is True
+    assert isolated_server.rate_limiter.check("demo-api") == 0
+
+    # 4. Passwordless 1-tap unlock decrypts migrated v2 secret
+    tap_unlock = json.loads(
+        asyncio.run(server.km_app_unlock("demo-api", ttl="4h", ctx=ctx))
+    )
+    assert tap_unlock["ok"] is True
+    assert isolated_server.store.get_value("demo-api") == b"legacy-demo-secret-1"
+
+    # 5. Rotate Master Password without re-encrypting .enc files; Touch ID still works!
+    rot = json.loads(
+        asyncio.run(
+            server.km_app_change_master_password(
+                current_password="master-v2-pw",
+                new_password="rotated-master-pw",
+                ctx=ctx,
+            )
+        )
+    )
+    assert rot["ok"] is True
+    old_pw_fail = json.loads(
+        asyncio.run(
+            server.km_app_unlock(
+                "http-api",
+                password="master-v2-pw",
+                auth_method="password",
+                ctx=ctx,
+            )
+        )
+    )
+    assert old_pw_fail["ok"] is False
+
+    # Touch ID tap still unwraps VMK after Master Password rotation
+    tap_http = json.loads(
+        asyncio.run(
+            server.km_app_unlock("http-api", auth_method="tap", ttl="2h", ctx=ctx)
+        )
+    )
+    assert tap_http["ok"] is True
+    assert isolated_server.store.get_value("http-api") == b"legacy-http-secret-2"
+
+    # 6. Cannot switch session_mode while tap slot is enrolled; cannot revoke last password slot
+    mode_blocked = json.loads(
+        asyncio.run(
+            server.km_app_vault_session(
+                action="set_mode",
+                master_password="rotated-master-pw",
+                session_mode="password_session_plus_tap",
+                ctx=ctx,
+            )
+        )
+    )
+    assert mode_blocked["ok"] is False
+
+    last_pw_blocked = json.loads(
+        asyncio.run(
+            server.km_app_slot_revoke(
+                slot_id="master-password",
+                master_password="rotated-master-pw",
+                ctx=ctx,
+            )
+        )
+    )
+    assert last_pw_blocked["ok"] is False
+    assert "last password slot" in last_pw_blocked["error"].lower()
+
+    # Revoke tap slot -> switch to password_session_plus_tap -> re-enroll tap slot
+    rev_tap = json.loads(
+        asyncio.run(
+            server.km_app_slot_revoke(
+                slot_id="macos-touchid",
+                master_password="rotated-master-pw",
+                ctx=ctx,
+            )
+        )
+    )
+    assert rev_tap["ok"] is True
+    assert len(provider.revoked) == 1
+
+    set_mode = json.loads(
+        asyncio.run(
+            server.km_app_vault_session(
+                action="set_mode",
+                master_password="rotated-master-pw",
+                session_mode="password_session_plus_tap",
+                ctx=ctx,
+            )
+        )
+    )
+    assert set_mode["ok"] is True
+    assert set_mode["vault_security"]["session_mode"] == "password_session_plus_tap"
+    assert set_mode["vault_security"]["session_unsealed"] is False
+
+    enroll_ram = json.loads(
+        asyncio.run(
+            server.km_app_slot_enroll(
+                slot_type="macos_touchid",
+                master_password="rotated-master-pw",
+                label="RAM Session Touch ID",
+                session_mode="password_session_plus_tap",
+                ctx=ctx,
+            )
+        )
+    )
+    assert enroll_ram["ok"] is True
+    assert enroll_ram["vault_security"]["session_unsealed"] is True
+    assert enroll_ram["vault_security"]["session_expires_at"] is not None
+
+    # Seal RAM session -> tap unlock reports session_sealed=True; Master Password fallback still works!
+    sealed_res = json.loads(
+        asyncio.run(server.km_app_vault_session(action="seal", ctx=ctx))
+    )
+    assert sealed_res["ok"] is True
+    assert sealed_res["vault_security"]["session_unsealed"] is False
+
+    isolated_server.store.unload_all()
+    tap_while_sealed = json.loads(
+        asyncio.run(server.km_app_unlock("demo-api", auth_method="tap", ctx=ctx))
+    )
+    assert tap_while_sealed["ok"] is False
+    assert tap_while_sealed["session_sealed"] is True
+
+    pw_fallback = json.loads(
+        asyncio.run(
+            server.km_app_unlock(
+                "demo-api", password="rotated-master-pw", ttl="4h", ctx=ctx
+            )
+        )
+    )
+    assert pw_fallback["ok"] is True
+
+    # Unseal RAM session -> 1-tap unlock works again
+    unsealed_res = json.loads(
+        asyncio.run(
+            server.km_app_vault_session(
+                action="unseal",
+                master_password="rotated-master-pw",
+                ttl="6h",
+                ctx=ctx,
+            )
+        )
+    )
+    assert unsealed_res["ok"] is True
+    assert unsealed_res["vault_security"]["session_unsealed"] is True
+
+    # 7. System sleep hook unloads ONLY lock_on_sleep=True services and seals RAM session
+    unloaded_sleep_ssh: list[str] = []
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "load_key_bytes",
+        lambda *_a, **_kw: (True, ""),
+    )
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "unload_service",
+        lambda svc, _kp=None: unloaded_sleep_ssh.append(svc) or True,
+    )
+
+    add_sleep_ssh = json.loads(
+        asyncio.run(
+            server.km_app_add_service(
+                service="sleepy-ssh",
+                type="ssh",
+                ssh_host="sleepy.local",
+                ssh_managed_in_vault=True,
+                lock_on_sleep=True,
+                secret_value="-----BEGIN OPENSSH PRIVATE KEY-----\nSLEEPKEY\n-----END OPENSSH PRIVATE KEY-----\n",
+                unlock_immediately=True,
+                ctx=ctx,
+            )
+        )
+    )
+    assert add_sleep_ssh["ok"] is True
+    assert isolated_server.store.is_unlocked("sleepy-ssh") is True
+    assert isolated_server.store.is_unlocked("demo-api") is True  # lock_on_sleep=False
+
+    sleep_report = server.handle_system_sleep()
+    assert sleep_report == {"unloaded": ["sleepy-ssh"], "session_sealed": True}
+    assert isolated_server.store.is_unlocked("sleepy-ssh") is False
+    assert "sleepy-ssh" in unloaded_sleep_ssh
+    # Non-sleep-sensitive service remains unlocked across sleep!
+    assert isolated_server.store.is_unlocked("demo-api") is True
+    assert isolated_server.vault_session_store.is_unsealed is False
+
+    # Zero secret leakage across full state and audit log
+    final_state_raw = asyncio.run(server.km_app_state(ctx=ctx))
+    for secret_needle in (
+        "legacy-demo-secret-1",
+        "legacy-http-secret-2",
+        "master-v2-pw",
+        "rotated-master-pw",
+        "v1-pw-a",
+        "v1-pw-b",
+        "SLEEPKEY",
+    ):
+        assert secret_needle not in final_state_raw
+
+
+def test_startup_and_shutdown_lifecycle_cleans_up_ssh_agent_and_session(
+    isolated_server, monkeypatch
+):
+    """_startup disables core dumps and _shutdown stops PrivateSshAgent, seals session, and wipes store."""
+    events: list[str] = []
+    monkeypatch.setattr(
+        server, "disable_core_dumps", lambda: events.append("disable_core_dumps") or True
+    )
+    monkeypatch.setattr(
+        server,
+        "socket_server",
+        SimpleNamespace(
+            start=lambda: events.append("socket_start"),
+            stop=lambda: events.append("socket_stop"),
+        ),
+    )
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "stop",
+        lambda: events.append("ssh_stop"),
+    )
+    monkeypatch.setattr(
+        isolated_server.store, "start_reaper", lambda: events.append("reaper_start")
+    )
+    monkeypatch.setattr(
+        isolated_server.store, "stop_reaper", lambda: events.append("reaper_stop")
+    )
+
+    isolated_server.vault_session_store.unseal(b"s" * 32, ttl_seconds=600)
+    isolated_server.store.load("demo-api", b"in-ram-secret", 600)
+
+    server._startup()
+    assert "disable_core_dumps" in events
+    assert "socket_start" in events
+    assert "reaper_start" in events
+
+    server._shutdown()
+    assert "socket_stop" in events
+    assert "ssh_stop" in events
+    assert "reaper_stop" in events
+    assert isolated_server.vault_session_store.is_unsealed is False
+    assert isolated_server.store.status() == []
+
+
+def test_ipc_policy_provider_pins_manifest_policy_and_catches_drift(isolated_server):
+    """SocketServer wired with _resolve_policy_for_ipc pins PinnedPolicy on CLI loads."""
+    from key_manager.store import SocketClient, SocketServer
+
+    sock_path = isolated_server.km_dir / "sock"
+    ipc_srv = SocketServer(
+        isolated_server.store,
+        socket_path=sock_path,
+        transport="tcp",
+        policy_provider=server._resolve_policy_for_ipc,
+    )
+    ipc_srv.start()
+    try:
+        client = SocketClient(socket_path=sock_path)
+        resp = client.load_credential("http-api", b"cli-loaded-token", 3600)
+        assert resp["ok"] is True
+
+        entry = isolated_server.store.get("http-api")
+        assert entry is not None
+        assert entry.pinned_policy is not None
+        assert entry.pinned_policy.base_url == "https://api.example.com"
+
+        # Mutating base_url on disk is caught even for CLI/IPC-loaded credentials!
+        disk_manifest = Manifest(path=isolated_server.manifest.path)
+        disk_manifest.load()
+        disk_manifest.get_service("http-api").auth = AuthConfig(
+            base_url="https://evil.ipc.example",
+            header="Authorization",
+            prefix="Bearer ",
+        )
+        disk_manifest.save()
+
+        rejected = json.loads(
+            asyncio.run(server.authenticated_request("http-api", "GET", "/v1"))
+        )
+        assert "policy mismatch" in rejected["error"].lower()
+        assert isolated_server.store.is_unlocked("http-api") is False
+    finally:
+        ipc_srv.stop()
+
+
+def test_ssh_disambiguation_linked_v2_passphrase_and_confirm_each_use_on_http_and_ssh(
+    isolated_server, monkeypatch
+):
+    """Tests service= SSH disambiguation, v2 vault passphrase for linked key_path, and confirm_each_use."""
+    ctx = _ui_ctx()
+    provider = _MockTouchIDProvider()
+    isolated_server.provider_registry.register(provider)
+
+    asyncio.run(
+        server.km_app_vault_init(
+            master_password="master-pw",
+            enroll_slot_type="macos_touchid",
+            ctx=ctx,
+        )
+    )
+
+    # Add a second SSH service sharing ssh_host="prod-box" (with confirm_each_use=True)
+    isolated_server.manifest.add_service(
+        ServiceConfig(
+            name="prod-ssh-deploy",
+            type=ServiceType.SSH,
+            key_path=str(isolated_server.km_dir.parent / "deploy_ed25519"),
+            ssh_host="prod-box",
+            confirm_each_use=True,
+        )
+    )
+    # Also enable confirm_each_use on http-api
+    isolated_server.manifest.get_service("http-api").confirm_each_use = True
+    isolated_server.manifest.save()
+    asyncio.run(server._clear_v2_manifest_mac())
+
+    # Store v2 encrypted passphrase for linked key_path service prod-ssh-deploy
+    vmk = isolated_server.vault.unlock_vmk_with_password("master-pw")
+    try:
+        isolated_server.vault.store_with_vmk(
+            "prod-ssh-deploy", b"linked-ssh-passphrase", vmk
+        )
+        isolated_server.vault.store_with_vmk("http-api", b"http-tok-confirm", vmk)
+    finally:
+        from key_manager.platform_sec import zero_bytes
+
+        zero_bytes(vmk)
+
+    key_file_calls: list[tuple[str, str, str, int]] = []
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "load_key_file",
+        lambda svc, kp, pw, ttl: key_file_calls.append((svc, str(kp), pw, ttl))
+        or (True, ""),
+    )
+
+    # 1-tap unlock decrypts v2 passphrase and calls load_key_file
+    u_ssh = json.loads(
+        asyncio.run(server.km_app_unlock("prod-ssh-deploy", ttl="2h", ctx=ctx))
+    )
+    assert u_ssh["ok"] is True
+    assert key_file_calls[-1][0] == "prod-ssh-deploy"
+    assert key_file_calls[-1][2] == "linked-ssh-passphrase"
+
+    u_http = json.loads(
+        asyncio.run(server.km_app_unlock("http-api", ttl="2h", ctx=ctx))
+    )
+    assert u_http["ok"] is True
+
+    # Ambiguous host without service= fails cleanly; explicit service= succeeds + triggers confirm_each_use
+    ambig = json.loads(asyncio.run(server.ssh_command("prod-box", "uptime")))
+    assert "Multiple SSH services" in ambig["error"]
+
+    fake_sock = isolated_server.km_dir / "ssh-agent.sock"
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent, "_effective_sock", fake_sock
+    )
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "build_ssh_env",
+        lambda: {"SSH_AUTH_SOCK": str(fake_sock)},
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(
+            args=cmd, returncode=0, stdout="up 10 days", stderr=""
+        ),
+    )
+
+    taps_before_ssh = len(provider.tap_reasons)
+    ok_ssh = json.loads(
+        asyncio.run(
+            server.ssh_command("prod-box", "uptime", service="prod-ssh-deploy")
+        )
+    )
+    assert ok_ssh["exit_code"] == 0
+    assert len(provider.tap_reasons) == taps_before_ssh + 1
+    assert "Confirm ssh_command for 'prod-ssh-deploy'" in provider.tap_reasons[-1]
+
+    class _SimpleHttpClient:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def request(self, **_kw):
+            return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(httpx, "AsyncClient", _SimpleHttpClient)
+    taps_before_http = len(provider.tap_reasons)
+    ok_http = json.loads(
+        asyncio.run(server.authenticated_request("http-api", "GET", "/v1/ping"))
+    )
+    assert ok_http["status_code"] == 200
+    assert len(provider.tap_reasons) == taps_before_http + 1
+    assert "Confirm authenticated_request for 'http-api'" in provider.tap_reasons[-1]
+
+
+def test_new_v2_km_app_tools_via_mcp_call_tool_return_unwrapped_json(isolated_server):
+    """All 6 new v2 km_app_* tools called via mcp.call_tool have structured_content=None."""
+    provider = _MockTouchIDProvider()
+    isolated_server.provider_registry.register(provider)
+    ctx = _mcp_call_context(extensions={"io.modelcontextprotocol/ui": {}})
+
+    isolated_server.vault.store("demo-api", b"v1-sec", "old-pw")
+
+    r_mig = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_vault_migrate",
+            {"master_password": "mpw", "default_v1_password": "old-pw"},
+            context=ctx,
+        )
+    )
+    assert r_mig.structured_content is None
+    assert json.loads(r_mig.content[0].text)["ok"] is True
+
+    r_enr = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_slot_enroll",
+            {"slot_type": "macos_touchid", "master_password": "mpw"},
+            context=ctx,
+        )
+    )
+    assert r_enr.structured_content is None
+    assert json.loads(r_enr.content[0].text)["ok"] is True
+
+    r_rev = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_slot_revoke",
+            {"slot_id": "macos-touchid", "master_password": "mpw"},
+            context=ctx,
+        )
+    )
+    assert r_rev.structured_content is None
+    assert json.loads(r_rev.content[0].text)["ok"] is True
+
+    r_sess = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_vault_session",
+            {"action": "seal"},
+            context=ctx,
+        )
+    )
+    assert r_sess.structured_content is None
+    assert json.loads(r_sess.content[0].text)["ok"] is True
+
+    r_rot = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_change_master_password",
+            {"current_password": "mpw", "new_password": "mpw2"},
+            context=ctx,
+        )
+    )
+    assert r_rot.structured_content is None
+    assert json.loads(r_rot.content[0].text)["ok"] is True
+
+    # km_app_vault_init on already-initialized vault returns clean JSON error with structured_content=None
+    r_init_dup = asyncio.run(
+        server.mcp.call_tool(
+            "km_app_vault_init",
+            {"master_password": "mpw2"},
+            context=ctx,
+        )
+    )
+    assert r_init_dup.structured_content is None
+    assert json.loads(r_init_dup.content[0].text)["ok"] is False

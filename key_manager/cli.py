@@ -23,6 +23,7 @@ from key_manager.manifest import (
     ServiceType,
     validate_service_name,
 )
+from key_manager.platform_sec import zero_bytes
 from key_manager.ssh import remove_ssh_key
 from key_manager.store import SocketClient, parse_duration, format_duration
 from key_manager.vault import Vault
@@ -111,19 +112,23 @@ def _unlock_secret(svc: ServiceConfig, ttl_seconds: int, ttl_str: str) -> None:
     password = getpass.getpass(f"🔐 Password for '{svc.name}': ")
 
     try:
-        plaintext = vault.load(svc.name, password)
+        pt_buf = bytearray(vault.load(svc.name, password))
     except ValueError:
         print("❌ Wrong password.")
         sys.exit(1)
 
-    # Send to the running MCP server
-    if not client.ping():
-        print("⚠️  Key-manager MCP server is not running.")
-        print("   The credential was decrypted but can't be loaded into the server.")
-        print("   Start the MCP server first, then try again.")
-        sys.exit(1)
+    try:
+        # Send to the running MCP server
+        if not client.ping():
+            print("⚠️  Key-manager MCP server is not running.")
+            print("   The credential was decrypted but can't be loaded into the server.")
+            print("   Start the MCP server first, then try again.")
+            sys.exit(1)
 
-    resp = client.load_credential(svc.name, plaintext, ttl_seconds)
+        resp = client.load_credential(svc.name, pt_buf, ttl_seconds)
+    finally:
+        zero_bytes(pt_buf)
+
     if resp.get("ok"):
         print(f"✅ {svc.name} unlocked (expires in {ttl_str})")
     else:

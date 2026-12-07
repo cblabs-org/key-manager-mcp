@@ -51,9 +51,9 @@ work_orders:
   slug: wo4-server-v2-tools-and-enforcement
   title: MCP Server v2 Policy/MAC Enforcement, Command Allowlisting & App Tools
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: a093e9ccc1fab116f400aae20e38f9b97ff89ded
 ---
 
 # PR-05 — Vault v2 Envelope Core, Policy Pinning, Private SSH Agent & Cross-Platform Base

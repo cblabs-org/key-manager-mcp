@@ -4,7 +4,7 @@ wo_id: WO-05.4
 pr_id: PR-05
 title: MCP Server v2 Policy/MAC Enforcement, Command Allowlisting & App Tools
 complexity: architect
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/server.py
 - key_manager/cli.py
@@ -27,7 +27,23 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 98ac041374ec073ec44965f64ff583057da2d87da141b40de0580b9b25678192
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_e57f161fd671
+  commit_sha: a093e9ccc1fab116f400aae20e38f9b97ff89ded
+  files_modified:
+  - .gitignore
+  - key_manager/cli.py
+  - key_manager/server.py
+  - pyproject.toml
+  - tests/test_server.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 434 passed in 26.69s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-05.4 — MCP Server v2 Policy/MAC Enforcement, Command Allowlisting & App Tools
@@ -230,4 +246,30 @@ Wire the complete PR-05 Vault v2 and security-hardening architecture into `key_m
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+1. **Server Lifecycle, Policy Pinning, `manifest_mac` Integrity & Sleep Hook (`key_manager/server.py`):**
+   - Wired `PrivateSshAgent(socket_path=PRIVATE_SSH_SOCKET_PATH)`, `ProviderRegistry` (with `discover_default_providers()`), `VaultSessionStore`, `_verified_manifest_state`, and `_resolve_policy_for_ipc` into `SocketServer`.
+   - Updated `_startup()` (`disable_core_dumps()`, `secure_mkdir`), `_shutdown()` (`private_ssh_agent.stop()`, `vault_session_store.seal()`, `store.unload_all()`), and added `handle_system_sleep()` to selectively unload `lock_on_sleep=True` services (including isolated SSH identities) and seal the RAM session share when `auto_lock_on_system_sleep=True`.
+   - Implemented `_verify_active_policy` and `_force_lock_service` across `authenticated_request`, `run_with_credential`, and `ssh_command`, immediately unloading affected credentials/SSH identities and recording a `policy_mismatch` `AuditEvent` on any `PinnedPolicy` or `manifest_mac` drift.
+2. **Command Allowlisting, `confirm_each_use` & Isolated `ssh_command` (`key_manager/server.py`):**
+   - Enforced `allowed_commands` and `allow_shell=False` in `run_with_credential` using `shlex.split(..., shell=False)` with leading executable verification (blocking relative path spoofing such as `./curl` or `tmp/curl`).
+   - Added `_enforce_confirm_each_use` presence-tap verification across all three execution proxies.
+   - Updated `ssh_command` (`service: str | None = None`) to require a registered unlocked `ServiceType.SSH` manifest entry, verify `pinned_policy.ssh_host`, and execute `ssh` against `PrivateSshAgent` (`SSH_AUTH_SOCK` + `-o IdentityAgent=<sock>`).
+3. **Extended App Summaries & 12 Capability-Gated `km_app_*` Tools (`key_manager/server.py`):**
+   - Added the 6 additive v2 `ServiceSummary` keys, updated `credential_status` (`has_vault_file` for vault-backed SSH + `vault_format`), and exposed `vault_security` (`VaultSecuritySummary`) in `km_app_state`, `open_vault`, and `request_unlock`.
+   - Upgraded `km_app_unlock`, `km_app_add_service`, and `km_app_import_secret` (`auth_method="auto"`, `slot_id=None`, `ssh_managed_in_vault`, ephemeral zeroed `VMK` + secret buffers) while preserving 100% PR-04 UI backward compatibility.
+   - Added capability-gated (`structured_output=False`, `visibility: ["app"]`, `_require_ui_client(ctx)` first) v2 management tools: `km_app_vault_init`, `km_app_vault_migrate`, `km_app_vault_session`, `km_app_slot_enroll`, `km_app_slot_revoke`, and `km_app_change_master_password`.
+4. **Packaging, Gitignore, CLI Hygiene & Expanded Server Tests (`pyproject.toml`, `.gitignore`, `key_manager/cli.py`, `tests/test_server.py`):**
+   - Bumped `cryptography>=44.0` in `pyproject.toml`, added `*.sock`, `ipc.token`, and `ipc.json` to `.gitignore`, and zeroed temporary decrypted buffers in `key_manager/cli.py` `_unlock_secret`.
+   - Expanded `tests/test_server.py` across all 12 `km_app_*` tools, policy/MAC tamper auto-locking, `allowed_commands` (`shell=False` + spoof blocking), `confirm_each_use`, isolated/vault-managed SSH keys, both split-key session modes, v1->v2 migration, Master Password rotation, slot revocation invariants, and `handle_system_sleep()`.
+
+### Verification Results
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`: **434 passed** (`0` failures, `0` errors).
+
+### Distillation Notes
+- **decisions_made:**
+  - Verified existing `manifest_mac` against pre-mutation `manifest.canonical_bytes()` inside `km_app_add_service` (when storing a secret) and `km_app_import_secret` before mutating and re-signing `manifest.yaml`, preventing unauthorized prior disk edits from being laundered into a newly signed MAC while keeping authorized UI mutations seamless via `_sync_active_entries_manifest_mac(mac)` and `_clear_v2_manifest_mac()`.
+  - Kept `unlock_immediately` in its original positional parameter slot on `km_app_add_service` and `km_app_import_secret` while appending new optional v2 parameters so both positional Python callers and JSON keyword MCP App callers remain 100% backward-compatible.
+  - Evaluated `allowed_commands` validation before `_enforce_confirm_each_use` in `run_with_credential` (and SSRF origin checks before `_enforce_confirm_each_use` in `authenticated_request`) so disallowed commands or SSRF attempts are rejected immediately without triggering spurious hardware/biometric prompts.
+- **dead_ends:**
+  - In `test_km_app_tools_reject_non_ui_clients` and `test_km_app_call_tool_rejects_non_ui_clients`, monkeypatching `vault_session_store.seal` and `store.unload_all` to raise `AssertionError` initially fired during `isolated_server` fixture teardown (which runs before `monkeypatch` undo); resolved by scoping `guard_active = True` strictly around the `asyncio.run(...)` tool invocation with `finally: guard_active = False`.
