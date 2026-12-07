@@ -5,7 +5,7 @@ pr_id: PR-07
 title: Windows Hello WinRT + Win32 DPAPI Unlock Provider & ProviderRegistry Auto-Tap
   Priority
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/providers/windows.py
 - key_manager/providers/__init__.py
@@ -27,7 +27,22 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: b0811b5e6c3b21956f3b950b0361e1e95a126f5fc651cc060c22bfa38b32b2b4
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 3
+  receipt_id: rcpt_303b413535aa
+  commit_sha: 907414a9c5e106bfcca7c7b9d6737b2783f4ed37
+  files_modified:
+  - key_manager/providers/__init__.py
+  - key_manager/providers/windows.py
+  - tests/test_providers_base.py
+  - tests/test_windows_provider.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 637 passed in 29.90s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-07.2 — Windows Hello WinRT + Win32 DPAPI Unlock Provider & ProviderRegistry Auto-Tap Priority
@@ -137,4 +152,23 @@ Implement `WindowsHelloProvider` (`slot_type = "windows_hello"`, `enforces_user_
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+1. **`key_manager/providers/windows.py` (new):**
+   - Implemented 64-bit-safe stdlib `ctypes` Win32 DPAPI wrappers (`DATA_BLOB` with `c_uint32`, `CRYPTPROTECT_UI_FORBIDDEN = 0x01`, `SHARE_LEN = 32`, `SLOT_ID_RE`, explicit `argtypes`/`restype` for `CryptProtectData`, `CryptUnprotectData`, and `LocalFree` returning `c_void_p`, `ctypes.memset` zero-fill of decrypted Win32 heap buffers before `LocalFree`, and `finally:` zeroing of temporary `c_ubyte` plaintext/entropy buffers).
+   - Exported `dpapi_protect`, `dpapi_unprotect`, `dpapi_store_share`, `dpapi_load_share`, and `dpapi_delete_share` with domain-separated entropy `km:v2:dpapi:{purpose}:{vault_id}:{slot_id}`, atomic temp-file writes (`.tmp-dpapi-*.bin`) with `platform_sec.secure_mkdir` / `platform_sec.secure_chmod_file`, and matching `.dpapi-<slot_id>.bin` / `.dpapi-<slot_id>-tap.bin` paths for seamless `Fido2HmacProvider` interoperability.
+   - Implemented `WindowsHelloProvider` (`slot_type = "windows_hello"`, `label = "Windows Hello"`, `enforces_user_presence = True`) with static zero-interpolation PowerShell WinRT bridge scripts (`_PS_CHECK_AVAILABILITY`, `_PS_REQUEST_VERIFICATION`), `_sanitize_reason` stripping ASCII control bytes and bounding length to 200 chars passed solely via `KM_HELLO_REASON` env var (`shell=False`, `stdin=subprocess.DEVNULL`), `probe()`, `enroll()`, `request_tap_share()` (consent-gated before any DPAPI unprotect), `store_session_share()`, `load_session_share()`, and `revoke()`.
+2. **`key_manager/providers/__init__.py`:**
+   - Fixed `_DEFAULT_PROVIDER_IMPORTS` to point to `key_manager.providers.fido2_provider` and `key_manager.providers.windows`, exported `DEFAULT_TAP_PRIORITY = ("macos_touchid", "fido2_hmac", "windows_hello")`, `Fido2HmacProvider`, and `WindowsHelloProvider` in `__all__`, added optional `vault_dir` forwarding on `ProviderRegistry` / `discover_default_providers()`, and added `select_default_tap_slot()` and `request_auto_tap_share()` enforcing deterministic `"auto"` tap priority and multi-key `Fido2HmacProvider.request_tap_for_enrolled_slots()` dispatch.
+3. **`tests/test_providers_base.py` & `tests/test_windows_provider.py`:**
+   - Updated `test_discover_default_providers_ignores_missing_modules` to remain hermetic when `Fido2HmacProvider` is registered cross-platform while asserting `fido2_hmac` discovery on Linux.
+   - Added 35 hardware-free unit tests in `tests/test_windows_provider.py` covering mocked 64-bit DPAPI round-trips, heap `memset` zeroing before `LocalFree`, cross-vault/purpose entropy failure, atomic temp-file cleanup, invalid `slot_id` rejection, `WindowsHelloProvider` non-Windows/Windows probes, consent cancellation/failure gating before DPAPI unprotect, PowerShell injection regression tests, `ProviderRegistry` auto-tap priority across Darwin/Windows/Linux, multi-key FIDO2 dispatch, and `Fido2HmacProvider` DPAPI integration.
+
+### Verification Results
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`: 637 passed (0 failed, 0 skipped), zero physical hardware or interactive OS prompts.
+
+### Notes / Deviations
+- None.
+
+### Distillation Notes
+- **decisions_made:** Kept `key_manager/providers/windows.py` 100% stdlib (`ctypes` with `c_uint32` `DATA_BLOB` instead of `ctypes.wintypes.DWORD` where helpful for POSIX importability) and isolated `KM_HELLO_REASON` in a per-subprocess `env` copy without mutating `os.environ`. Added `select_default_tap_slot()` and `request_auto_tap_share()` on `ProviderRegistry` so `DEFAULT_TAP_PRIORITY` and multi-key `fido2_hmac` dispatch are enforced cleanly without modifying forbidden `server.py`.
+- **dead_ends:** None.

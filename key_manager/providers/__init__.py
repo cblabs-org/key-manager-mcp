@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 import importlib
+import inspect
+from pathlib import Path
 import sys
+from typing import Any
 
 from key_manager.providers.base import (
     ProviderError,
@@ -14,10 +17,14 @@ from key_manager.providers.base import (
     UserCancelledError,
     VaultSessionStore,
 )
+from key_manager.providers.fido2_provider import Fido2HmacProvider
 from key_manager.providers.macos import MacOSTouchIDProvider
+from key_manager.providers.windows import WindowsHelloProvider
 from key_manager.slots import TAP_SLOT_TYPES
 
 __all__ = [
+    "DEFAULT_TAP_PRIORITY",
+    "Fido2HmacProvider",
     "MacOSTouchIDProvider",
     "ProviderError",
     "ProviderRegistry",
@@ -26,23 +33,37 @@ __all__ = [
     "UnlockProvider",
     "UserCancelledError",
     "VaultSessionStore",
+    "WindowsHelloProvider",
 ]
+
+DEFAULT_TAP_PRIORITY: tuple[str, ...] = (
+    "macos_touchid",
+    "fido2_hmac",
+    "windows_hello",
+)
 
 # (module, class, required sys.platform or None for any platform), in priority order.
 # On Darwin, ``MacOSTouchIDProvider`` is registered first as the primary default
-# presence provider.
+# presence provider; ``Fido2HmacProvider`` is cross-platform; ``WindowsHelloProvider``
+# is registered on Windows.
 _DEFAULT_PROVIDER_IMPORTS: tuple[tuple[str, str, str | None], ...] = (
     ("key_manager.providers.macos", "MacOSTouchIDProvider", "darwin"),
-    ("key_manager.providers.fido2_hmac", "Fido2HmacProvider", None),
-    ("key_manager.providers.windows_hello", "WindowsHelloProvider", "win32"),
+    ("key_manager.providers.fido2_provider", "Fido2HmacProvider", None),
+    ("key_manager.providers.windows", "WindowsHelloProvider", "win32"),
 )
 
 
 class ProviderRegistry:
     """Registry of presence-enforcing hardware/OS unlock providers."""
 
-    def __init__(self, providers: Iterable[UnlockProvider] | None = None) -> None:
+    def __init__(
+        self,
+        providers: Iterable[UnlockProvider] | None = None,
+        *,
+        vault_dir: Path | None = None,
+    ) -> None:
         self._providers: dict[str, UnlockProvider] = {}
+        self._vault_dir = Path(vault_dir) if vault_dir is not None else None
         if providers is not None:
             for provider in providers:
                 self.register(provider)
@@ -114,14 +135,123 @@ class ProviderRegistry:
                 )
         return statuses
 
-    def discover_default_providers(self, *, platform_name: str | None = None) -> None:
+    @staticmethod
+    def _normalize_tap_slots(slots: Iterable[Any] | Any) -> list[Any]:
+        """Extract split-key tap slots from a ``VaultMetadata`` or iterable of ``KeySlot``."""
+        if hasattr(slots, "tap_slots") and callable(slots.tap_slots):
+            return list(slots.tap_slots())
+        return [s for s in slots if getattr(s, "slot_type", None) in TAP_SLOT_TYPES]
+
+    def select_default_tap_slot(
+        self,
+        slots: Iterable[Any] | Any,
+        *,
+        priority: Sequence[str] = DEFAULT_TAP_PRIORITY,
+    ) -> Any | None:
+        """Select the highest-priority enrolled tap slot whose provider is available.
+
+        Evaluates ``priority`` (default ``('macos_touchid', 'fido2_hmac',
+        'windows_hello')``) against enrolled non-password slots, requiring both
+        ``status.available`` and ``status.enforces_user_presence`` to be ``True``.
+        """
+        enrolled = self._normalize_tap_slots(slots)
+        if not enrolled:
+            return None
+
+        by_type: dict[str, list[Any]] = {}
+        for slot in enrolled:
+            by_type.setdefault(slot.slot_type, []).append(slot)
+
+        for slot_type in priority:
+            candidates = by_type.get(slot_type)
+            if not candidates:
+                continue
+            provider = self._providers.get(slot_type)
+            if provider is None:
+                continue
+            try:
+                status = provider.probe()
+            except Exception:
+                continue
+            if status.available and status.enforces_user_presence:
+                return candidates[0]
+        return None
+
+    def request_auto_tap_share(
+        self,
+        vault_id: str,
+        slots: Iterable[Any] | Any,
+        reason: str,
+        *,
+        slot_id: str | None = None,
+        priority: Sequence[str] = DEFAULT_TAP_PRIORITY,
+    ) -> tuple[Any, bytes]:
+        """Dispatch tap verification for an explicit ``slot_id`` or ``'auto'`` priority.
+
+        When ``slot_id is None``, selects the highest-priority available tap
+        provider via :meth:`select_default_tap_slot` and, when multiple slots of
+        that ``slot_type`` are enrolled and the provider exposes
+        ``request_tap_for_enrolled_slots`` (e.g. multiple Titan/YubiKey slots on
+        :class:`Fido2HmacProvider`), dispatches across all enrolled slots of that
+        type so tapping any connected key unlocks the vault.
+        """
+        enrolled = self._normalize_tap_slots(slots)
+        if not enrolled:
+            raise ProviderUnavailableError(
+                "No hardware or biometric tap slot is enrolled."
+            )
+
+        if slot_id is not None:
+            target = next((s for s in enrolled if s.slot_id == slot_id), None)
+            if target is None:
+                raise ProviderError(f"Tap slot '{slot_id}' not found")
+            provider = self.get_available(target.slot_type)
+            share_tap = provider.request_tap_share(
+                vault_id, target.slot_id, target.provider_params, reason
+            )
+            return target, share_tap
+
+        selected = self.select_default_tap_slot(enrolled, priority=priority)
+        if selected is None:
+            raise ProviderUnavailableError(
+                "No available hardware or biometric tap provider for enrolled slots"
+            )
+
+        matching_slots = [s for s in enrolled if s.slot_type == selected.slot_type]
+        provider = self.get(selected.slot_type)
+        if len(matching_slots) > 1 and hasattr(provider, "request_tap_for_enrolled_slots"):
+            matched_slot_id, share_tap = provider.request_tap_for_enrolled_slots(
+                vault_id, matching_slots, reason
+            )
+            matched_slot = next(
+                (s for s in matching_slots if s.slot_id == matched_slot_id),
+                selected,
+            )
+            return matched_slot, share_tap
+
+        share_tap = provider.request_tap_share(
+            vault_id, selected.slot_id, selected.provider_params, reason
+        )
+        return selected, share_tap
+
+    def discover_default_providers(
+        self,
+        *,
+        platform_name: str | None = None,
+        vault_dir: Path | None = None,
+    ) -> None:
         """Conditionally import and register built-in platform providers if installed.
 
         Providers are registered without probing (no helper execution or
         compilation at startup) and only on their supported platform. On Darwin
-        ``MacOSTouchIDProvider`` is registered first as the primary default.
+        ``MacOSTouchIDProvider`` is registered first as the primary default,
+        followed by cross-platform ``Fido2HmacProvider``, and ``WindowsHelloProvider``
+        on Win32.
         """
         platform = platform_name if platform_name is not None else sys.platform
+        effective_vault_dir = (
+            Path(vault_dir) if vault_dir is not None else self._vault_dir
+        )
         for module_name, class_name, required_platform in _DEFAULT_PROVIDER_IMPORTS:
             if required_platform is not None and platform != required_platform:
                 continue
@@ -131,7 +261,16 @@ class ProviderRegistry:
             except (ImportError, AttributeError):
                 continue
             try:
-                provider = provider_cls()
+                kwargs: dict[str, Any] = {}
+                try:
+                    sig_params = inspect.signature(provider_cls).parameters
+                except (TypeError, ValueError):
+                    sig_params = {}
+                if effective_vault_dir is not None and "vault_dir" in sig_params:
+                    kwargs["vault_dir"] = effective_vault_dir
+                if platform_name is not None and "platform_name" in sig_params:
+                    kwargs["platform_name"] = platform
+                provider = provider_cls(**kwargs)
                 self.register(provider, probe=False)
             except Exception:  # never crash server startup on a broken provider
                 continue

@@ -39,9 +39,9 @@ work_orders:
   title: Windows Hello WinRT + Win32 DPAPI Unlock Provider & ProviderRegistry Auto-Tap
     Priority
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 907414a9c5e106bfcca7c7b9d6737b2783f4ed37
 ---
 
 # PR-07 — FIDO2 Hardware Key (hmac-secret for Titan/YubiKey) & Windows Hello Unlock Providers

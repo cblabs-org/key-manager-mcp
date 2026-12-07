@@ -199,13 +199,32 @@ class TestProviderRegistry:
         assert statuses[1].enforces_user_presence is False
         assert "USB HID error" in statuses[1].detail
 
-    def test_discover_default_providers_ignores_missing_modules(self):
+    def test_discover_default_providers_ignores_missing_modules(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        import key_manager.providers as providers_pkg
+
+        # On Linux, Fido2HmacProvider is discovered without probing real USB/HID hardware.
+        linux_registry = ProviderRegistry()
+        linux_registry.discover_default_providers(platform_name="linux")
+        assert isinstance(
+            linux_registry.get("fido2_hmac"), providers_pkg.Fido2HmacProvider
+        )
+        with pytest.raises(ProviderUnavailableError):
+            linux_registry.get("macos_touchid")
+        with pytest.raises(ProviderUnavailableError):
+            linux_registry.get("windows_hello")
+
+        # Missing provider modules are skipped cleanly without raising or probing.
+        monkeypatch.setattr(
+            providers_pkg,
+            "_DEFAULT_PROVIDER_IMPORTS",
+            (
+                ("key_manager.providers._nonexistent_provider", "NoSuchProvider", None),
+            ),
+        )
         registry = ProviderRegistry()
-        # Hermetic: use a platform with no installed built-in providers (macOS
-        # Touch ID is Darwin-only since PR-06) so the real helper is never run.
         registry.discover_default_providers(platform_name="linux")
-        # Missing provider modules are skipped and no mock providers may ever be
-        # auto-registered.
         assert registry.probe_all() == []
 
 
