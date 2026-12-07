@@ -21,7 +21,7 @@ charter:
     -v
   charter_locked: true
   charter_hash: 8d531c6c3f3833131841aba6689ce5bcf73cddb75d9288e444ff22998dbb7732
-status: STAGED_FOR_AUDIT
+status: AUDIT_APPROVED
 approved_at: '2026-12-07T13:22:26.766613Z'
 github_pr: 5
 work_orders:
@@ -31,7 +31,7 @@ work_orders:
   complexity: architect
   status: COMPLETED
   attempts: 3
-  commit_sha: 8a7e93aff91f6ee585fa86e286e4c574695a4c1b
+  commit_sha: cae7d9c84248199e690aa4c114bb0ff1deb23ace
 - id: WO-05.2
   slug: wo2-provider-protocol-and-policy-store
   title: UnlockProvider Protocol, Policy-Pinned Manifest & Zeroable Authenticated
@@ -39,21 +39,21 @@ work_orders:
   complexity: standard
   status: COMPLETED
   attempts: 3
-  commit_sha: cae7d9c84248199e690aa4c114bb0ff1deb23ace
+  commit_sha: a33553860d9cc080f90ffd896ae0cc0ed69baa73
 - id: WO-05.3
   slug: wo3-private-ssh-agent-and-isolation
   title: Isolated Private SSH Agent Lifecycle & In-Memory Vault Key Loading
   complexity: standard
   status: COMPLETED
   attempts: 2
-  commit_sha: a33553860d9cc080f90ffd896ae0cc0ed69baa73
+  commit_sha: a093e9ccc1fab116f400aae20e38f9b97ff89ded
 - id: WO-05.4
   slug: wo4-server-v2-tools-and-enforcement
   title: MCP Server v2 Policy/MAC Enforcement, Command Allowlisting & App Tools
   complexity: architect
   status: COMPLETED
   attempts: 1
-  commit_sha: a093e9ccc1fab116f400aae20e38f9b97ff89ded
+  commit_sha: c882ea4e47c134bbaef073f9231ead1c7ff33225
 ---
 
 # PR-05 — Vault v2 Envelope Core, Policy Pinning, Private SSH Agent & Cross-Platform Base
