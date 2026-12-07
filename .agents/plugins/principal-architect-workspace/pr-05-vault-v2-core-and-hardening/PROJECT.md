@@ -29,9 +29,9 @@ work_orders:
   slug: wo1-platform-sec-and-envelope-vault
   title: Platform Security Helpers, Multi-Slot Key Wrapping & Vault v2 Envelope Core
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 8a7e93aff91f6ee585fa86e286e4c574695a4c1b
 - id: WO-05.2
   slug: wo2-provider-protocol-and-policy-store
   title: UnlockProvider Protocol, Policy-Pinned Manifest & Zeroable Authenticated

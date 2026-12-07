@@ -4,7 +4,7 @@ wo_id: WO-05.1
 pr_id: PR-05
 title: Platform Security Helpers, Multi-Slot Key Wrapping & Vault v2 Envelope Core
 complexity: architect
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/platform_sec.py
 - key_manager/slots.py
@@ -25,7 +25,23 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 4b11eded9dba3926b7919c64947b00ca514d156b3b08844484ed50ed255c12e6
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 3
+  receipt_id: rcpt_b7ea8f590d43
+  commit_sha: 8a7e93aff91f6ee585fa86e286e4c574695a4c1b
+  files_modified:
+  - key_manager/platform_sec.py
+  - key_manager/slots.py
+  - key_manager/vault.py
+  - tests/test_slots.py
+  - tests/test_vault.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 324 passed in 19.10s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-05.1 — Platform Security Helpers, Multi-Slot Key Wrapping & Vault v2 Envelope Core
@@ -202,4 +218,25 @@ Build the cross-platform OS security primitives (`key_manager/platform_sec.py`),
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+1. **Cross-Platform OS Security Primitives (`key_manager/platform_sec.py`):**
+   - Implemented `zero_bytes` (in-place zeroing of `bytearray` and writable `memoryview`, no-op on `None`, `TypeError` on immutable `bytes` / read-only `memoryview`), `disable_core_dumps` (best-effort POSIX `RLIMIT_CORE = (0, 0)`), `_apply_windows_acl` (`icacls` user-only ACLs), `secure_mkdir` (`0o700` / `(OI)(CI)F`), `secure_chmod_file` (`0o600` / `:F`), and fsynced crash-safe `atomic_write_bytes`.
+2. **Multi-Slot Key Wrapping & `vault.meta.json` Schema (`key_manager/slots.py`):**
+   - Implemented `PROGRAM.md` §2.A schema models (`Argon2KdfParams`, `WrappedKeyBlob`, `KeySlot` with non-secret `public_summary()`, and `VaultMetadata` enforcing `schema_version == 2` and at least one `"password"` slot) plus `validate_slot_id`.
+   - Implemented `Argon2id` password slot derivation/wrapping (`create_password_slot`, `unwrap_password_slot` with `65536 KiB / 3 iterations / 4 lanes` production defaults), split-key (`Share_session XOR Share_tap` -> `HKDF-SHA256` -> `AES-256-GCM`) hardware/biometric slot wrapping (`create_split_slot`, `unwrap_split_slot`) with slot AAD (`km:v2:slot:{vault_id}:{slot_id}`), one-way `derive_ram_session_share`, and `make_vmk_check` / `verify_vmk_check`, zeroing all mutable intermediate buffers in `finally:` blocks.
+3. **Two-Tier Envelope Vault v2 Core (`key_manager/vault.py`):**
+   - Upgraded `Vault` with `init_v2`, `unlock_vmk_with_password`, `unlock_vmk_with_split_slot`, `enroll_split_slot`, `revoke_slot` (mechanically rejecting revocation of the last `"password"` slot), and `change_master_password` (re-wrapping `VMK` without re-encrypting `.enc` files).
+   - Implemented per-service v2 AEAD (`b"KMV2\x02"` + 12B nonce + `AES-256-GCM` under HKDF DEK `km:v2:dek:{service}` with AAD `km:v2:secret:{vault_id}:{service}`), `compute_manifest_mac` / `sign_manifest_bytes` / `verify_manifest_bytes` (`HMAC-SHA256`), `detect_version` / `list_encrypted_services` / `vault_version_state`, full v1 Fernet backward compatibility, and atomic `migrate_v1_service` / all-or-nothing `migrate_all_v1`.
+4. **Unit Tests (`tests/test_slots.py`, `tests/test_vault.py`):**
+   - Added 30 new unit tests across `tests/test_slots.py` and `TestVaultV2Envelope` in `tests/test_vault.py` while keeping all 294 existing tests untouched and passing.
+
+### Verification Results
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`: **324 passed** (0 failures, 0 regressions).
+
+### Distillation Notes
+- **decisions_made:**
+  - Captured `_NATIVE_PATH_CLS = type(Path("."))` at module import time in `key_manager/platform_sec.py` (`_as_path`) so `secure_mkdir`, `secure_chmod_file`, and `atomic_write_bytes` remain safe when POSIX unit tests monkeypatch `os.name = "nt"` to verify Windows `icacls` invocations (avoiding Python `pathlib.Path.__new__` dispatching to `WindowsPath` on POSIX hosts).
+  - Pre-validated every legacy v1 `.enc` service password (immediately zeroing temporary plaintext `bytearray` buffers) before initializing `vault.meta.json` or writing any v2 `.enc` file in `Vault.migrate_all_v1`, guaranteeing strict all-or-nothing migration rollback.
+  - Guarded `Vault.enroll_split_slot` against overwriting an existing `"password"` slot ID with a split-key tap slot in addition to blocking revocation of the last `"password"` slot in `Vault.revoke_slot` and `VaultMetadata`.
+- **dead_ends:**
+  - Calling `Path(path)` directly inside `platform_sec.py` while `os.name` was monkeypatched to `"nt"` on macOS triggered `NotImplementedError: cannot instantiate 'WindowsPath' on your system` in Python 3.11 `pathlib`; resolved cleanly via `_NATIVE_PATH_CLS` and scoped `monkeypatch.context()` blocks in `tests/test_slots.py`.
