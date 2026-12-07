@@ -25,7 +25,7 @@ charter:
   charter_hash: 505648f15bfcf2f36a4300078c2656aa97c6c740d350bcf47982687d848e3ea5
 status: STAGED_FOR_AUDIT
 approved_at: '2026-12-07T13:22:26.921696Z'
-github_pr: null
+github_pr: 6
 work_orders:
 - id: WO-06.1
   slug: wo1-swift-touchid-keychain-helper
