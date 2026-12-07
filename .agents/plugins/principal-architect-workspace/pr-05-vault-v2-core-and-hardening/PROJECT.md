@@ -23,7 +23,7 @@ charter:
   charter_hash: 8d531c6c3f3833131841aba6689ce5bcf73cddb75d9288e444ff22998dbb7732
 status: STAGED_FOR_AUDIT
 approved_at: '2026-12-07T13:22:26.766613Z'
-github_pr: null
+github_pr: 5
 work_orders:
 - id: WO-05.1
   slug: wo1-platform-sec-and-envelope-vault
