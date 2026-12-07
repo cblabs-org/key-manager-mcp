@@ -47,9 +47,9 @@ work_orders:
   slug: wo3-system-sleep-lifecycle-monitor
   title: System-Sleep vs. Screen-Lock Lifecycle Monitor & Server Wake Auto-Lock Integration
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 2
+  commit_sha: 5b5d2853f0773ca57f5977b2a29654aaa7ab558f
 ---
 
 # PR-06 — macOS Touch ID + Keychain Split-Key Unlock & Sleep Lifecycle Provider

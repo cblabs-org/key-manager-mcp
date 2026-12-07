@@ -4,7 +4,7 @@ wo_id: WO-06.3
 pr_id: PR-06
 title: System-Sleep vs. Screen-Lock Lifecycle Monitor & Server Wake Auto-Lock Integration
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/sleep_monitor.py
 - key_manager/server.py
@@ -23,7 +23,21 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: ca4c3ba209debd06ffb1b4936bff2b8cb6acaef00831d777f24da602e79ede70
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 2
+  receipt_id: rcpt_3d1f368e14e5
+  commit_sha: 5b5d2853f0773ca57f5977b2a29654aaa7ab558f
+  files_modified:
+  - key_manager/server.py
+  - key_manager/sleep_monitor.py
+  - tests/test_sleep_monitor.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 557 passed in 29.72s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-06.3 — System-Sleep vs. Screen-Lock Lifecycle Monitor & Server Wake Auto-Lock Integration
@@ -150,4 +164,19 @@ Implement `SleepMonitor` in `key_manager/sleep_monitor.py` to distinguish **full
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+1. **`key_manager/sleep_monitor.py` (new):** `default_uptime_clock()` (`CLOCK_UPTIME_RAW`, falling back to `time.monotonic()`), `default_wall_clock()`, and `probe_darwin_kern_waketime()`. The probe runs `/usr/sbin/sysctl -n kern.waketime` with `timeout=1.5` and stdin set to DEVNULL, parses `{ sec = N, usec = M }` into `"N.MMMMMM"`, returns `None` off-Darwin or on any error, and never raises. Also adds the frozen `SleepWakeEvent` dataclass and a thread-safe `SleepMonitor`. `SleepMonitor` validates its arguments, has an injectable `uptime_clock`, `wall_clock` and `wake_token_probe`, and provides `reset_baseline()`, `check_once()`, `start()`, `stop()` and `is_running`. `check_once()` coalesces drift and token triggers into one event, re-anchors its baseline on every tick (so backward NTP adjustments are handled), and guards callback and probe exceptions. The thread is a daemon named `sleep-monitor`. `start()` and `stop()` are idempotent, and `stop()` joins with `timeout=5.0`.
+2. **`key_manager/server.py`:** adds `_auto_lock_on_system_sleep_enabled()` (default `True`; `False` only when v2 metadata explicitly disables it) and `_handle_system_sleep_wake(event)`. The handler resolves `lock_on_sleep` by checking the pinned policy first, then the manifest, then defaulting to `False`. For locked SSH services it calls `PrivateSshAgent.unload_service`. It then calls `store.unload` and records `system_sleep_lock`/`system_wake` audit events, seals `VaultSessionStore` (with a `vault_session` audit event), and returns `{locked_services, session_sealed, reason}`. A module-level `sleep_monitor = SleepMonitor(_handle_system_sleep_wake)` is started in `_startup()` and stopped in `_shutdown()` before `store.unload_all()`. The PR-05 `handle_system_sleep()` is unchanged, so its existing tests still pass. No MCP App security code was touched.
+3. **`tests/test_sleep_monitor.py` (new, 24 tests):** covers the probe and clocks, a 4-hour display-sleep/screen-lock run with jitter, backward NTP adjustment, lid-close drift, a brief `kern.waketime` sleep, coalesced triggers, callback and probe exception guards, and selective lock, SSH unload, session seal, zeroed RAM buffer and sanitized audit. It also checks the `auto_lock_on_system_sleep=False` case, the unconfigured-vault default, the manifest fallback, the legacy `handle_system_sleep`, start/stop idempotency, and `_startup`/`_shutdown` leaving no live threads. All tests use fake clocks, probes and SSH agents: no subprocess, no Touch ID or Keychain prompts.
+
+### Verification
+`.venv/bin/python -m pytest -v`: 557 passed.
+
+### decisions_made
+- `SleepMonitor.__init__` reads the clocks only and does not probe the wake token, so importing `server` never spawns `sysctl`. The token baseline is set on `start()`/`reset_baseline()`, or on the first tick without triggering.
+- `handle_system_sleep()` (PR-05) is kept unchanged rather than delegating to the new handler, because its return shape `{unloaded, session_sealed}` and audit format are asserted by existing tests.
+- Wake SSH removal uses only `PrivateSshAgent.unload_service`, like PR-05 `handle_system_sleep`. It does not fall back to the global `remove_ssh_key` (`ssh-add -d`), which would touch the user's system agent.
+
+### dead_ends
+- None.
+

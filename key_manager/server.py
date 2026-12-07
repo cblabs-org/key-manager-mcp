@@ -50,6 +50,7 @@ from key_manager.slots import (
     derive_ram_session_share,
     validate_slot_id,
 )
+from key_manager.sleep_monitor import SleepMonitor, SleepWakeEvent
 from key_manager.ssh import PrivateSshAgent, remove_ssh_key
 from key_manager.store import (
     AuditLog,
@@ -2964,6 +2965,94 @@ def handle_system_sleep() -> dict[str, Any]:
     return {"unloaded": unloaded, "session_sealed": sealed}
 
 
+def _auto_lock_on_system_sleep_enabled() -> bool:
+    """Return v2 ``auto_lock_on_system_sleep`` (default ``True`` when unconfigured)."""
+    try:
+        if not vault.is_v2_initialized():
+            return True
+        return vault.load_metadata().auto_lock_on_system_sleep is not False
+    except (OSError, ValueError):
+        logger.warning("Unable to read vault metadata; sealing session on wake")
+        return True
+
+
+def _handle_system_sleep_wake(event: SleepWakeEvent) -> dict[str, Any]:
+    """Selectively auto-lock after a genuine full system sleep wake.
+
+    Only services with ``lock_on_sleep == True`` are unloaded (plus SSH key
+    removal from the private agent); everything else stays unlocked until its
+    normal TTL. The RAM ``Share_session`` is sealed when
+    ``auto_lock_on_system_sleep`` is enabled. Returns a non-secret summary.
+    """
+    try:
+        manifest.load()
+    except Exception:  # noqa: BLE001 - fall back to pinned policies only
+        logger.warning("Manifest reload failed during system wake auto-lock")
+
+    locked_services: list[str] = []
+    for status_row in store.status():
+        service_name = status_row["service"]
+        entry = store.get(service_name)
+        if entry is None:
+            continue
+        svc_cfg = manifest.services.get(service_name)
+        policy = entry.pinned_policy
+        if policy is not None:
+            should_lock_on_sleep = policy.lock_on_sleep is True
+        elif svc_cfg is not None:
+            should_lock_on_sleep = bool(svc_cfg.lock_on_sleep)
+        else:
+            should_lock_on_sleep = False
+        if not should_lock_on_sleep:
+            continue
+
+        is_ssh = (
+            policy is not None and policy.type == ServiceType.SSH.value
+        ) or (svc_cfg is not None and svc_cfg.type == ServiceType.SSH)
+        if is_ssh:
+            key_path = (policy.key_path if policy is not None else "") or (
+                svc_cfg.key_path if svc_cfg is not None else ""
+            )
+            try:
+                private_ssh_agent.unload_service(service_name, key_path or None)
+            except Exception:  # noqa: BLE001 - best-effort key removal
+                logger.warning(
+                    "Failed to unload SSH key for %s on system wake", service_name
+                )
+        store.unload(service_name)
+        locked_services.append(service_name)
+        audit_log.record(
+            service=service_name,
+            tool="system_sleep_lock",
+            target="system_wake",
+            ok=True,
+            detail=f"Auto-locked on system sleep wake ({event.reason})",
+        )
+
+    session_sealed = False
+    if _auto_lock_on_system_sleep_enabled() and vault_session_store.is_unsealed:
+        session_sealed = vault_session_store.seal()
+        if session_sealed:
+            audit_log.record(
+                service="vault_session",
+                tool="system_sleep_lock",
+                target="system_wake",
+                ok=True,
+                detail=(
+                    f"Sealed RAM vault session on system sleep wake ({event.reason})"
+                ),
+            )
+
+    return {
+        "locked_services": locked_services,
+        "session_sealed": session_sealed,
+        "reason": event.reason,
+    }
+
+
+sleep_monitor = SleepMonitor(_handle_system_sleep_wake)
+
+
 def _startup() -> None:
     """Initialize the key-manager MCP server."""
     disable_core_dumps()
@@ -2971,6 +3060,7 @@ def _startup() -> None:
     manifest.load()
     store.start_reaper()
     socket_server.start()
+    sleep_monitor.start()
     logger.info(
         "Key Manager MCP server started (%d services configured)",
         len(manifest.services),
@@ -2982,6 +3072,7 @@ def _shutdown() -> None:
     socket_server.stop()
     private_ssh_agent.stop()
     vault_session_store.seal()
+    sleep_monitor.stop()
     store.stop_reaper()
     store.unload_all()
     logger.info("Key Manager MCP server stopped")
