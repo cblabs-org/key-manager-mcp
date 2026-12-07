@@ -19,7 +19,7 @@ prs:
   - .gitignore
   required_skills:
   - mcp-app-development
-  status: APPROVED
+  status: GRADUATED
   github_pr: null
 - id: PR-06
   slug: pr-06-macos-touchid-keychain

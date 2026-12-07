@@ -17,6 +17,7 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
+| [pr-05-vault-v2-core-and-hardening](../pr-05-vault-v2-core-and-hardening/PROJECT.md) | Vault v2 Envelope Core, Policy Pinning, Private SSH Agent & Cross-Platform Base | [PROJECT.md](../pr-05-vault-v2-core-and-hardening/PROJECT.md) |
 
 ## tests/**
 
@@ -24,6 +25,7 @@
 |---|---|---|
 | [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
 | [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
+| [pr-05-vault-v2-core-and-hardening](../pr-05-vault-v2-core-and-hardening/PROJECT.md) | Vault v2 Envelope Core, Policy Pinning, Private SSH Agent & Cross-Platform Base | [PROJECT.md](../pr-05-vault-v2-core-and-hardening/PROJECT.md) |
 
 ## pyproject.toml
 
@@ -31,6 +33,7 @@
 |---|---|---|
 | [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
 | [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
+| [pr-05-vault-v2-core-and-hardening](../pr-05-vault-v2-core-and-hardening/PROJECT.md) | Vault v2 Envelope Core, Policy Pinning, Private SSH Agent & Cross-Platform Base | [PROJECT.md](../pr-05-vault-v2-core-and-hardening/PROJECT.md) |
 
 ## .gitignore
 
@@ -38,6 +41,7 @@
 |---|---|---|
 | [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend | [PROJECT.md](../pr-01-hardening-and-backend/PROJECT.md) |
 | [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
+| [pr-05-vault-v2-core-and-hardening](../pr-05-vault-v2-core-and-hardening/PROJECT.md) | Vault v2 Envelope Core, Policy Pinning, Private SSH Agent & Cross-Platform Base | [PROJECT.md](../pr-05-vault-v2-core-and-hardening/PROJECT.md) |
 
 ## ui/**
 

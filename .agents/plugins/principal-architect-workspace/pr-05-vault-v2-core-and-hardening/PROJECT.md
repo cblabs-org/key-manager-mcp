@@ -21,7 +21,7 @@ charter:
     -v
   charter_locked: true
   charter_hash: 8d531c6c3f3833131841aba6689ce5bcf73cddb75d9288e444ff22998dbb7732
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-07T13:22:26.766613Z'
 github_pr: 5
 work_orders:
@@ -114,3 +114,18 @@ work_orders:
 | Date | Role | Action | Notes |
 |---|---|---|---|
 | 2026-12-07 | `pa` | Authored `PR-05` Implementation Plan & Work Orders (`WO-05.1`..`WO-05.4`) | Decomposed `PR-05` Charter into 4 sequential single-writer Work Orders (`WO-05.1` envelope crypto & slots, `WO-05.2` provider protocol & policy/IPC store, `WO-05.3` private SSH agent isolation, `WO-05.4` MCP server v2 enforcement & app tools). Left `PROJECT.md` `status: PLANNED` and all `WORKORDER.md` `status: PENDING` awaiting human review & plan sign-off. |
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-05` / `pr-05-vault-v2-core-and-hardening` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-07
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`52d63921d9da`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-05.1 | COMPLETED | 3 | `cae7d9c84248` |
+| WO-05.2 | COMPLETED | 3 | `a33553860d9c` |
+| WO-05.3 | COMPLETED | 2 | `a093e9ccc1fa` |
+| WO-05.4 | COMPLETED | 1 | `c882ea4e47c1` |
+<!-- pa:graduation-summary end -->
