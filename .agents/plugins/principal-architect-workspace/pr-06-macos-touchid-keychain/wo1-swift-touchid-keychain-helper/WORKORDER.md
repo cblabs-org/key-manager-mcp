@@ -5,7 +5,7 @@ pr_id: PR-06
 title: Native Swift Touch ID & Keychain Helper, On-Demand SHA-256 Builder & Darwin
   Probe Smoke Tests
 complexity: architect
-status: PENDING
+status: COMPLETED
 allowed_files:
 - native/macos/km-darwin-auth.swift
 - key_manager/macos_helper.py
@@ -26,7 +26,24 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 537ad81c25132ae4f4c4d8ad09a51a51102d7ea0e1668afbf56840105d947b46
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 3
+  receipt_id: rcpt_e70229d6f9fb
+  commit_sha: 3bbfc68b3e58658f5e340db1186be594ceb37cdc
+  files_modified:
+  - .gitignore
+  - key_manager/macos_helper.py
+  - native/macos/km-darwin-auth.swift
+  - pyproject.toml
+  - scripts/build_macos_helper.py
+  - tests/test_macos_helper_build.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 473 passed in 29.34s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-06.1 — Native Swift Touch ID & Keychain Helper, On-Demand SHA-256 Builder & Darwin Probe Smoke Tests
@@ -180,4 +197,36 @@ Implement the self-contained macOS native Swift Touch ID & Keychain CLI helper (
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+1. **Native Swift helper (`native/macos/km-darwin-auth.swift`):** imports only `Foundation`, `LocalAuthentication`, `Security`; rejects every argv argument except `--version` with `invalid_request`; reads ≤ 65536 B JSON from stdin; implements `probe` / `enroll` / `store-share` / `request-tap` / `load-session` / `delete` with canonical `LAError`/`OSStatus` → `error_code` mapping, `memset_s` zeroing of every `Data`/`[UInt8]` share buffer in `defer`, and a Swift-6-safe `@unchecked Sendable` box + `DispatchSemaphore` wrapper around `evaluatePolicy`. No mutable top-level globals (entry is `exit(runHelper())`). Compiles warning-free under `/usr/bin/swiftc -O` (Apple Swift 6.4.2, arm64) and type-checks under `-swift-version 6`.
+2. **Builder / verifier / runner (`key_manager/macos_helper.py`):** `HelperBuildError`, `HelperInvocationError`, constants, `resolve_swift_source_path`, `compute_file_sha256`, `verify_helper_integrity` (symlink / mode `& 0o077` / `X_OK` / JSON-or-whitespace sidecar of source + binary digests), `ensure_macos_helper` (0o700 bin dir, writable `-module-cache-path`, fresh-inode temp output, `os.replace`, 0o600 atomic sidecar, temp cleanup on any failure), and `invoke_macos_helper` (argv `[helper]` only, JSON over stdin/stdout, zeroed `bytearray` request/response buffers, sanitized errors that redact `share_b64` and never include raw stdout).
+3. **Build CLI (`scripts/build_macos_helper.py`):** `main(argv)` with `--bin-dir/--source/--swiftc/--force/--check-only/--probe/--json`; off-Darwin it emits `{"ok": false, "skipped": true, "reason": "non-darwin"}` and exits 0 (1 with `--check-only`).
+4. **Hygiene:** `.gitignore` gets `native/macos/build/`, `native/macos/km-darwin-auth`, `*.dSYM/`, `.swiftpm/` (existing lines kept). `pyproject.toml` only gets a comment; packaging entries are unchanged.
+5. **Tests (`tests/test_macos_helper_build.py`, 39 tests):** integrity matrix, mocked-swiftc builder lifecycle, invocation through dummy 0o700 Python helpers (argv length 1, stdin request, share absent from env/argv/error text, timeout, malformed output, insecure-helper rejection), build-script modes, a source contract check (probe body has no `evaluatePolicy` / `SecItemAdd` / `SecItemDelete`), and a live Darwin smoke test (real swiftc compile into `tmp_path`, cache hit with the same inode and mtime, `probe`, unknown action, missing-field / short-share validation, argv secret rejection, `--version`). Pytest never shows a Touch ID or Keychain dialog: keychain actions only run against mocks or dummy helpers, and the invalid requests fail validation before any LA or Keychain call.
+
+### Verification Results
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`: **473 passed** (434 upstream + 39 new), 0 failures, no interactive prompts.
+- Live probe on this Mac: `biometry_type=touch_id`, `can_evaluate_biometrics=true`, `data_protection_keychain=false`, `preferred_helper_mode=la_keychain`.
+
+### How the ad-hoc signed helper enforces user presence (no `.userPresence` entitlement)
+- An ad-hoc `swiftc` binary has no `keychain-access-groups` / `application-identifier` entitlement. That means it cannot use the Data Protection keychain with `SecAccessControl(.userPresence)`: `SecItemAdd` returns `-34018`. So `probe` reports `la_keychain`, and `enroll` falls back to the login keychain.
+- In `la_keychain` mode, the **helper enforces presence itself**. `enroll` and `request-tap` create a fresh `LAContext` (`touchIDAuthenticationAllowableReuseDuration = 0`, `interactionNotAllowed = false`) and block on `evaluatePolicy(.deviceOwnerAuthentication)`. This accepts Touch ID, Apple Watch, or the login password. The helper runs `SecItemAdd` / `SecItemCopyMatching` **only after** `success == true`. If authentication fails or is cancelled, it returns `{"ok": false}` and never touches the share.
+- The login-keychain item is protected by the legacy keychain ACL. That ACL trusts the creating binary's code identity, which for an ad-hoc build is its cdhash. Other processes trying to read the item get a macOS keychain-access dialog; they cannot read it silently. This is **software-enforced, not Secure Enclave-enforced**. Any code that can run as the helper (same cdhash) and skip its LA gate could read `Share_tap` without a tap. The split-key design still requires `Share_session`, which lives only in RAM/session storage, as well as `Share_tap`.
+- `se_data_protection` mode, where the keychain itself enforces `.userPresence`, turns on automatically only when the binary carries those entitlements (e.g. a future Developer-ID-signed build). `request-tap` in that mode falls back to the LA-gate + login-keychain path on `-34018` / `-25300`.
+
+### Deviations from the WO spec
+- **Probe detection method:** `probe` detects Data Protection keychain capability by reading its own entitlements (`SecTaskCreateFromSelf` + `SecTaskCopyValueForEntitlement`), not with a dummy `SecItemCopyMatching`. I tried the dummy query on this Mac: it returned `errSecItemNotFound` even for the unentitled ad-hoc build, which would wrongly report `se_data_protection`. Entitlement inspection is still read-only and non-interactive.
+- **Darwin check moved earlier:** `ensure_macos_helper` checks `sys.platform == "darwin"` *before* creating directories or checking the cache (the spec ordered it after the cache check). Off-Darwin calls therefore fail cleanly with no filesystem side effects.
+- **`enroll` honours an optional `helper_mode`:** it defaults to `la_keychain`; Data Protection is tried only when `se_data_protection` is requested ("when requested/available"). The response's `helper_mode` reports the mode actually used.
+- **Accessibility retry:** `storeLegacy` retries `SecItemAdd` without `kSecAttrAccessible` if a file-based keychain returns `errSecParam`.
+- **Exit codes:** the helper exits 0 on success, 1 on auth/keychain errors and 2 on `invalid_request`. The Python runner parses stdout whatever the exit code is.
+- **Known limitation (shares in Swift `String`):** the base64 share in the JSON *response* passes through a Swift `String` / `NSDictionary`, which cannot be zeroed. Only the raw `Data` buffers and the serialized output `Data` are wiped.
+- **Known limitation (rebuild changes the cdhash):** after a rebuild (source change), the login-keychain ACL no longer matches. `load-session` then returns `interactive_not_allowed`, and `request-tap` may show a one-time "allow access" keychain dialog. WO-06.2 / the provider should re-enroll or handle this.
+
+### Distillation Notes
+- **decisions_made:**
+  - `SecTask` entitlement inspection instead of a dummy DP-keychain query for `probe` (see Deviations).
+  - LAError codes mapped via `LAError.Code` cases; `biometryType` mapped via raw values (1 touch, 2 face, 4 optic) so the code builds on any SDK.
+  - Mocked tests monkeypatch `macos_helper.sys.platform = "darwin"` plus a fake `swiftc` file, so they run on Linux CI too.
+- **dead_ends:**
+  - Dummy `SecItemCopyMatching(kSecUseDataProtectionKeychain: true)` as an entitlement probe returns `-25300` for unentitled ad-hoc binaries, so it is not a reliable signal.

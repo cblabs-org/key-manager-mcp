@@ -32,9 +32,9 @@ work_orders:
   title: Native Swift Touch ID & Keychain Helper, On-Demand SHA-256 Builder & Darwin
     Probe Smoke Tests
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 3bbfc68b3e58658f5e340db1186be594ceb37cdc
 - id: WO-06.2
   slug: wo2-macos-touchid-provider
   title: MacOSTouchIDProvider Split-Key UnlockProvider, Headless Detection & ProviderRegistry
