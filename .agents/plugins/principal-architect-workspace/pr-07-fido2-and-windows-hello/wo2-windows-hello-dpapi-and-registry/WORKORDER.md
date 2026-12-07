@@ -10,6 +10,7 @@ allowed_files:
 - key_manager/providers/windows.py
 - key_manager/providers/__init__.py
 - tests/test_windows_provider.py
+- tests/test_providers_base.py
 forbidden_files:
 - key_manager/providers/fido2_provider.py
 - key_manager/providers/base.py
@@ -25,7 +26,7 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
   -m pytest -v
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: 1f24215b45a5656db91961fa6b85314d0f053b64ea9b6d27e6a45fdc2880ca09
+spec_hash: b0811b5e6c3b21956f3b950b0361e1e95a126f5fc651cc060c22bfa38b32b2b4
 completion: null
 ---
 
@@ -37,7 +38,7 @@ Implement `WindowsHelloProvider` (`slot_type = "windows_hello"`, `enforces_user_
 
 ## 2. Strict Boundary Box & Constraints
 
-- **Allowed files:** `key_manager/providers/windows.py`, `key_manager/providers/__init__.py`, `tests/test_windows_provider.py`.
+- **Allowed files:** `key_manager/providers/windows.py`, `key_manager/providers/__init__.py`, `tests/test_windows_provider.py`, `tests/test_providers_base.py`.
 - **Forbidden files:** `key_manager/providers/fido2_provider.py`, `key_manager/providers/base.py`, `key_manager/providers/macos.py`, `pyproject.toml`, `uv.lock`, `key_manager/server.py`, `key_manager/cli.py`, `ui/**`, `key_manager/ui_dist/**`, and any file outside `allowed_files`.
 - **Orientation First:** Read `key_manager/providers/base.py`, `key_manager/providers/__init__.py`, `key_manager/providers/macos.py`, `key_manager/providers/fido2_provider.py` (from `WO-07.1`), `key_manager/platform_sec.py`, and `key_manager/vault.py` before editing so all `ProviderRegistry` methods, DPAPI session-share helpers, and exception contracts integrate cleanly without breaking any `PR-05`, `PR-06`, or `WO-07.1` tests.
 - **Zero Command / PowerShell Injection:** Never interpolate `reason`, `slot_id`, or `vault_id` into a PowerShell script string or invoke `shell=True`. Pass `reason` strictly through an isolated environment variable (`KM_HELLO_REASON`) read by a constant PowerShell script (`$env:KM_HELLO_REASON`).
@@ -108,6 +109,7 @@ Implement `WindowsHelloProvider` (`slot_type = "windows_hello"`, `enforces_user_
        - On **Windows (`win32`)**: `macos_touchid` is unavailable, so selects `fido2_hmac` first whenever an enrolled Titan/YubiKey is available, falling back to `windows_hello`!
        - On **Linux**: selects `fido2_hmac` whenever an enrolled Titan/YubiKey is available.
    - Wire multi-key `fido2_hmac` awareness if `ProviderRegistry` (or its tap-dispatch helper) resolves `"auto"` tap across multiple enrolled slots of the same `slot_type`: when multiple `fido2_hmac` slots are enrolled and `slot_id is None`, allow `Fido2HmacProvider.request_tap_for_enrolled_slots(...)` to match whichever enrolled Titan/YubiKey is plugged in and tapped!
+   - Update `tests/test_providers_base.py::TestProviderRegistry::test_discover_default_providers_ignores_missing_modules` so it remains 100% hermetic once `Fido2HmacProvider` is registered on all platforms (including `"linux"`): e.g., monkeypatch `_DEFAULT_PROVIDER_IMPORTS` with a nonexistent module tuple to verify missing modules are skipped cleanly without probing real hardware, while asserting `discover_default_providers(platform_name="linux")` registers `fido2_hmac` (checking `registry.get("fido2_hmac")` without calling `probe()`).
 
 4. **Comprehensive Cross-Platform Unit Tests (`tests/test_windows_provider.py`):**
    - **Mocked Win32 DPAPI round-trip & security tests:**
