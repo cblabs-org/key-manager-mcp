@@ -32,7 +32,7 @@ work_orders:
   complexity: standard
   status: COMPLETED
   attempts: 3
-  commit_sha: 1db4f8093ed7abbe843911b1804fe43d80354fc6
+  commit_sha: cbb42da4975e3d1f199602ab550a3dd2e353ca8b
 ---
 
 # PR-04 — Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping
