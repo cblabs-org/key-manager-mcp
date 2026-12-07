@@ -37,7 +37,7 @@ prs:
   - .gitignore
   required_skills:
   - mcp-app-development
-  status: APPROVED
+  status: GRADUATED
   github_pr: null
 - id: PR-07
   slug: pr-07-fido2-and-windows-hello

@@ -23,7 +23,7 @@ charter:
     -v
   charter_locked: true
   charter_hash: 505648f15bfcf2f36a4300078c2656aa97c6c740d350bcf47982687d848e3ea5
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-07T13:22:26.921696Z'
 github_pr: 6
 work_orders:
@@ -109,3 +109,17 @@ work_orders:
 | Date | Role | Action | Notes |
 |---|---|---|---|
 | 2026-12-07 | `pa` | Authored `PR-06` Implementation Plan & Work Orders (`WO-06.1`..`WO-06.3`) | Decomposed locked `PR-06` Charter into 3 sequential single-writer Work Orders (`status: PLANNED` / `PENDING`), preserving `charter_hash` (`505648f15bfcf2f36a4300078c2656aa97c6c740d350bcf47982687d848e3ea5`) and pausing for human plan approval. |
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-06` / `pr-06-macos-touchid-keychain` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-07
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`2d108c046c3b`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-06.1 | COMPLETED | 3 | `3bbfc68b3e58` |
+| WO-06.2 | COMPLETED | 5 | `9b3d5ec32363` |
+| WO-06.3 | COMPLETED | 2 | `5b5d2853f077` |
+<!-- pa:graduation-summary end -->
