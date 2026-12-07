@@ -31,9 +31,9 @@ work_orders:
   title: FIDO2 CTAP2 hmac-secret Provider for Google Titan & YubiKey (HID + Windows
     WebAuthn)
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: ceb6bf28a1a9838b66adc38d284523cda58b7fd6
 - id: WO-07.2
   slug: wo2-windows-hello-dpapi-and-registry
   title: Windows Hello WinRT + Win32 DPAPI Unlock Provider & ProviderRegistry Auto-Tap

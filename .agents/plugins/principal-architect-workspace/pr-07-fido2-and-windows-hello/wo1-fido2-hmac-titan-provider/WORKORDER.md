@@ -5,7 +5,7 @@ pr_id: PR-07
 title: FIDO2 CTAP2 hmac-secret Provider for Google Titan & YubiKey (HID + Windows
   WebAuthn)
 complexity: architect
-status: PENDING
+status: COMPLETED
 allowed_files:
 - pyproject.toml
 - uv.lock
@@ -26,7 +26,22 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 5d81e44b280021133541590f6cc95c8a18f504ddb0733832db5e1b23dbdbf801
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 3
+  receipt_id: rcpt_84b156827d7e
+  commit_sha: ceb6bf28a1a9838b66adc38d284523cda58b7fd6
+  files_modified:
+  - key_manager/providers/fido2_provider.py
+  - pyproject.toml
+  - tests/test_fido2_provider.py
+  - uv.lock
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 602 passed in 29.41s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-07.1 — FIDO2 CTAP2 hmac-secret Provider for Google Titan & YubiKey (HID + Windows WebAuthn)
@@ -177,4 +192,24 @@ Add `python-fido2` (`fido2>=1.2.0,<3.0`) to project dependencies and implement `
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+1. **`pyproject.toml` & `uv.lock`:** Added `"fido2>=1.2.0,<3.0"` to `[project] dependencies` and ran `uv sync` (`fido2==2.2.1` installed into `.venv`, lockfile updated cleanly).
+2. **`key_manager/providers/fido2_provider.py` (new):** Implemented `Fido2HmacProvider` (`slot_type="fido2_hmac"`, `label="FIDO2 Security Key"`, `enforces_user_presence=True`) conforming to `UnlockProvider`:
+   - Implemented `_HeadlessFidoInteraction` subclassing `fido2.client.UserInteraction` so prompts go strictly to `on_prompt`/`sys.stderr` (never `sys.stdout`), `request_uv` returns `True` for biometric tokens, and `request_pin` returns an injected `pin_provider()` or raises `ProviderError` without touching `sys.stdin`.
+   - Implemented dual transport selection: non-Admin `win32` uses `WindowsClient(..., allow_hmac_secret=True)` via lazy `fido2.client.windows` import (avoiding `ctypes.HRESULT` import failure on macOS/Linux), while macOS/Linux/elevated Admin enumerates `CtapHidDevice.list_devices()` with `Fido2Client` + `HmacSecretExtension(allow_hmac_secret=True)`, closing all raw HID handles in `finally:` blocks and supporting both `fido2` v2.x `DefaultClientDataCollector` and v1.x `origin` constructors.
+   - Implemented `probe()`, Google Titan slot-preserving `enroll()` (`residentKey="discouraged"`, `requireResidentKey=False`, `userVerification="discouraged"` with automatic one-shot retry to `"preferred"` on UV-required errors, `hmacCreateSecret` validation, initial assertion for 32-byte `Share_tap`), `request_tap_share()` (padding-tolerant base64url, `allow_credentials`, multi-HID `NO_CREDENTIALS` skipping), `request_tap_for_enrolled_slots()` (CTAP2 `up=False` non-interactive pre-check when available + `allowList` matching across multiple enrolled Titan/YubiKey slots on HID and `WindowsClient`), and cancellation/timeout mapping to `UserCancelledError`.
+   - Implemented cross-platform `Share_session` persistence (`store_session_share`, `load_session_share`, `revoke`) supporting injected `session_store_backend`, macOS Keychain via `key_manager.macos_helper` (`fido2-session:<slot_id>`), Windows DPAPI via lazy `key_manager.providers.windows` helpers or built-in 64-bit-safe `ctypes.windll.crypt32` (`CRYPTPROTECT_UI_FORBIDDEN`, `km:v2:dpapi:session:<vault_id>:<slot_id>` entropy, `.dpapi-<slot_id>.bin` atomic file), and Linux `secret-tool` over stdin with clean headless error/no-op behavior.
+3. **`tests/test_fido2_provider.py` (new, 45 tests):** 100% hardware-free tests covering `UnlockProvider` conformance, `probe()` across HID/Windows/Admin/missing-`fido2`/U2F-only/error states, `enroll()` and `Vault` split-slot integration, UV `"discouraged"` -> `"preferred"` retry, multi-Titan `allowList` matching (CTAP2 pre-check, HID fallback, `WindowsClient`), `UserCancelledError` mapping, headless `UserInteraction` stdio isolation, secret hygiene, and Darwin/Win32 DPAPI/Linux `secret-tool`/headless/invalid-`slot_id` session persistence.
+
+### Verification Results
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -c "import fido2"`: succeeded.
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`: 602 passed (all upstream tests + 45 new tests in `tests/test_fido2_provider.py`), zero live hardware or OS prompts.
+
+### Notes / Deviations
+- `fido2.client.windows` raises `AttributeError: module 'ctypes' has no attribute 'HRESULT'` when imported on macOS/Linux (via `fido2.client.win_api`), so it is imported lazily inside `_import_windows_client_cls()` only when Windows WebAuthn transport is queried.
+- In `fido2==2.2.1`, `AuthenticationExtensionsClientOutputs["hmacGetSecret"]["output1"]` returns a base64url string while attribute access `ext.hmac_get_secret.output1` returns raw `bytes`; `_extract_hmac_output1` handles both attribute and mapping access (and decodes base64url strings when needed).
+
+### Distillation Notes
+- **decisions_made:** Lazy-importing `fido2.client.windows` keeps `fido2_provider.py` importable on macOS/Linux while supporting `WindowsClient(..., allow_hmac_secret=True)` natively on Windows and via `windows_client_factory` injection in cross-platform tests. Supporting both attribute (`hmac_get_secret.output1`) and mapping (`["hmacGetSecret"]["output1"]`) extension access ensures compatibility across `fido2` v1.x/v2.x and simple dict mocks.
+- **dead_ends:** Top-level `from fido2.client.windows import WindowsClient` fails on macOS/Linux because `fido2.client.win_api` evaluates `ctypes.HRESULT` at module import time; rejected in favor of lazy import.
+
