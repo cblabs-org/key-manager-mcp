@@ -7,15 +7,16 @@ only metadata.
 
 from __future__ import annotations
 
-import os
-import tempfile
 from dataclasses import dataclass, field
 from enum import Enum
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from key_manager.platform_sec import atomic_write_bytes, secure_mkdir
 from key_manager.vault import SERVICE_NAME_RE, validate_service_name
 
 
@@ -56,6 +57,24 @@ class AuthConfig:
         )
 
 
+@dataclass(frozen=True)
+class PinnedPolicy:
+    """Immutable policy snapshot pinned inside ``CredentialEntry`` at unlock time."""
+
+    type: str
+    base_url: str = ""
+    auth_header: str = ""
+    auth_prefix: str = ""
+    env_var: str = ""
+    ssh_host: str = ""
+    key_path: str = ""
+    allowed_commands: tuple[str, ...] = ()
+    allow_shell: bool = True
+    confirm_each_use: bool = False
+    lock_on_sleep: bool = False
+    ssh_managed_in_vault: bool = False
+
+
 @dataclass
 class ServiceConfig:
     """Configuration for a single managed service."""
@@ -85,6 +104,13 @@ class ServiceConfig:
     # Arbitrary metadata visible to the agent
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    # Vault v2 policy & lifecycle controls
+    allowed_commands: list[str] = field(default_factory=list)
+    allow_shell: bool | None = None
+    lock_on_sleep: bool = False
+    confirm_each_use: bool = False
+    ssh_managed_in_vault: bool = False
+
     def __post_init__(self) -> None:
         """Validate and normalize configuration fields."""
         validate_service_name(self.name)
@@ -96,6 +122,35 @@ class ServiceConfig:
             self.key_path = str(Path(self.key_path).expanduser())
         if self.token_path:
             self.token_path = str(Path(self.token_path).expanduser())
+
+        if not isinstance(self.allowed_commands, (list, tuple)):
+            raise ValueError("allowed_commands must be a list of non-empty strings")
+        normalized_commands: list[str] = []
+        for entry in self.allowed_commands:
+            if not isinstance(entry, str):
+                raise ValueError("allowed_commands entries must be strings")
+            stripped = entry.strip()
+            if not stripped:
+                raise ValueError("allowed_commands entries must be non-empty strings")
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in stripped):
+                raise ValueError(
+                    "allowed_commands entries must not contain control characters"
+                )
+            normalized_commands.append(stripped)
+        self.allowed_commands = normalized_commands
+
+        if self.allow_shell is None:
+            self.allow_shell = len(self.allowed_commands) == 0
+        else:
+            self.allow_shell = bool(self.allow_shell)
+            if self.allowed_commands and self.allow_shell is True:
+                raise ValueError(
+                    "allow_shell cannot be True when allowed_commands is non-empty"
+                )
+
+        self.lock_on_sleep = bool(self.lock_on_sleep)
+        self.confirm_each_use = bool(self.confirm_each_use)
+        self.ssh_managed_in_vault = bool(self.ssh_managed_in_vault)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert service configuration to dictionary for YAML serialization."""
@@ -122,7 +177,37 @@ class ServiceConfig:
             d["token_path"] = self.token_path
         if self.metadata:
             d["metadata"] = self.metadata
+        if self.allowed_commands:
+            d["allowed_commands"] = list(self.allowed_commands)
+        if self.allow_shell != (len(self.allowed_commands) == 0):
+            d["allow_shell"] = bool(self.allow_shell)
+        if self.lock_on_sleep:
+            d["lock_on_sleep"] = True
+        if self.confirm_each_use:
+            d["confirm_each_use"] = True
+        if self.ssh_managed_in_vault:
+            d["ssh_managed_in_vault"] = True
         return d
+
+    def policy_snapshot(self) -> PinnedPolicy:
+        """Return an immutable ``PinnedPolicy`` snapshot for unlock-time pinning."""
+        svc_type = (
+            self.type.value if isinstance(self.type, ServiceType) else str(self.type)
+        )
+        return PinnedPolicy(
+            type=svc_type,
+            base_url=self.auth.base_url if self.auth is not None else "",
+            auth_header=self.auth.header if self.auth is not None else "",
+            auth_prefix=self.auth.prefix if self.auth is not None else "",
+            env_var=self.env_var,
+            ssh_host=self.ssh_host,
+            key_path=self.key_path,
+            allowed_commands=tuple(self.allowed_commands),
+            allow_shell=bool(self.allow_shell),
+            confirm_each_use=self.confirm_each_use,
+            lock_on_sleep=self.lock_on_sleep,
+            ssh_managed_in_vault=self.ssh_managed_in_vault,
+        )
 
     @classmethod
     def from_dict(cls, name: str, data: dict[str, Any]) -> ServiceConfig:
@@ -149,6 +234,13 @@ class ServiceConfig:
         ssh_host = data_copy.pop("ssh_host", "")
         unlock_command = data_copy.pop("unlock_command", "")
         token_path = data_copy.pop("token_path", "")
+        allowed_commands = data_copy.pop("allowed_commands", [])
+        if allowed_commands is None:
+            allowed_commands = []
+        allow_shell = data_copy.pop("allow_shell", None)
+        lock_on_sleep = data_copy.pop("lock_on_sleep", False)
+        confirm_each_use = data_copy.pop("confirm_each_use", False)
+        ssh_managed_in_vault = data_copy.pop("ssh_managed_in_vault", False)
         metadata = data_copy.pop("metadata", {})
         if not isinstance(metadata, dict):
             metadata = {}
@@ -169,6 +261,11 @@ class ServiceConfig:
             unlock_command=unlock_command,
             token_path=token_path,
             metadata=metadata,
+            allowed_commands=allowed_commands,
+            allow_shell=allow_shell,
+            lock_on_sleep=lock_on_sleep,
+            confirm_each_use=confirm_each_use,
+            ssh_managed_in_vault=ssh_managed_in_vault,
         )
 
 
@@ -239,36 +336,56 @@ class Manifest:
     def save(self) -> None:
         """Save manifest to YAML file."""
         parent = self.path.parent
-        parent_existed = parent.exists()
-        parent.mkdir(parents=True, exist_ok=True)
-        if (
-            parent.name == ".key-manager"
-            or not parent_existed
-            or parent.stat().st_uid == os.getuid()
-        ):
-            os.chmod(parent, 0o700)
+        if parent.name == ".key-manager" or not parent.exists():
+            secure_mkdir(parent, 0o700)
+        atomic_write_bytes(self.path, self.to_yaml().encode("utf-8"), 0o600)
 
-        dumped = self.to_yaml()
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=parent,
-                prefix=".tmp-",
-                suffix=".yaml",
-                delete=False,
-            ) as tmp:
-                tmp_path = Path(tmp.name)
-                os.chmod(tmp_path, 0o600)
-                tmp.write(dumped)
-                tmp.flush()
-            os.replace(tmp_path, self.path)
-            os.chmod(self.path, 0o600)
-        except Exception:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
-            raise
+    def canonical_bytes(self) -> bytes:
+        """Return deterministic canonical JSON bytes for ``manifest_mac`` signing."""
+        payload = {
+            "services": {
+                name: self.services[name].to_dict()
+                for name in sorted(self.services)
+            }
+        }
+        return json.dumps(
+            payload, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+
+    def canonical_sha256(self) -> str:
+        """Return SHA-256 hex digest of :meth:`canonical_bytes`."""
+        return hashlib.sha256(self.canonical_bytes()).hexdigest()
+
+    def resolve_ssh_service(
+        self, host: str, service: str | None = None
+    ) -> ServiceConfig:
+        """Resolve an SSH ``host`` (and optional ``service``) against registered SSH services."""
+        if service is not None:
+            validate_service_name(service)
+            svc = self.get_service(service)
+            if svc.type != ServiceType.SSH:
+                raise ValueError(
+                    f"Service '{service}' is type '{svc.type.value}', expected 'ssh'"
+                )
+            if not svc.ssh_host or svc.ssh_host != host:
+                raise ValueError(
+                    f"SSH service '{service}' is configured for host "
+                    f"{svc.ssh_host!r}, not {host!r}"
+                )
+            return svc
+
+        matches = [
+            s
+            for s in self.list_services()
+            if s.type == ServiceType.SSH and s.ssh_host and s.ssh_host == host
+        ]
+        if not matches:
+            raise KeyError(f"No registered SSH service configured for host '{host}'")
+        if len(matches) > 1:
+            raise ValueError(
+                f"Multiple SSH services match host '{host}'; pass service explicitly"
+            )
+        return matches[0]
 
     def add_service(self, config: ServiceConfig) -> None:
         """Add or update a service in the manifest."""

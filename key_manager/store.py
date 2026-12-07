@@ -15,11 +15,12 @@ from __future__ import annotations
 import base64
 import binascii
 from collections import deque
+import hmac
 import json
 import logging
 import math
-import os
 import re
+import secrets
 import shlex
 import socket
 import stat
@@ -32,6 +33,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from key_manager.manifest import PinnedPolicy
+from key_manager.platform_sec import (
+    atomic_write_bytes,
+    secure_chmod_file,
+    secure_mkdir,
+    zero_bytes,
+)
 from key_manager.vault import validate_service_name
 
 logger = logging.getLogger(__name__)
@@ -41,6 +49,7 @@ DEFAULT_SOCKET_PATH = Path.home() / ".key-manager" / "sock"
 DEFAULT_SOCKET_TIMEOUT = 5.0
 MAX_MESSAGE_BYTES = 1_000_000
 DURATION_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", re.ASCII)
+MUTATING_IPC_ACTIONS: frozenset[str] = frozenset({"load", "unload", "unload_all"})
 
 
 def parse_duration(s: str) -> int:
@@ -100,14 +109,44 @@ def format_duration(seconds: int) -> str:
     return "".join(parts) or "0s"
 
 
-@dataclass
 class CredentialEntry:
-    """A single decrypted credential held in memory."""
+    """A single decrypted credential held in a zeroable mutable buffer."""
 
-    service: str
-    value: bytes  # The decrypted secret — NEVER leaves this process
-    loaded_at: datetime
-    expires_at: datetime
+    def __init__(
+        self,
+        service: str,
+        value: bytes | bytearray,
+        loaded_at: datetime,
+        expires_at: datetime,
+        pinned_policy: PinnedPolicy | None = None,
+        pinned_manifest_mac: str | None = None,
+    ) -> None:
+        self.service = service
+        self._secret = bytearray(value)
+        self.loaded_at = loaded_at
+        self.expires_at = expires_at
+        self.pinned_policy = pinned_policy
+        self.pinned_manifest_mac = pinned_manifest_mac
+
+    @property
+    def value(self) -> bytes:
+        """Return an immutable bytes snapshot of the decrypted secret."""
+        return bytes(self._secret)
+
+    @property
+    def secret_buffer(self) -> bytearray:
+        """Return the underlying mutable secret buffer."""
+        return self._secret
+
+    def wipe(self) -> None:
+        """Zero-fill the mutable secret buffer in place."""
+        zero_bytes(self._secret)
+
+    def __repr__(self) -> str:
+        return (
+            f"CredentialEntry(service={self.service!r}, "
+            f"loaded_at={self.loaded_at!r}, expires_at={self.expires_at!r})"
+        )
 
     @property
     def is_expired(self) -> bool:
@@ -165,7 +204,7 @@ class CredentialStore:
             self._sweep_expired()
 
     def _sweep_expired(self) -> None:
-        """Remove all expired entries."""
+        """Remove and zero all expired entries."""
         with self._lock:
             expired = [
                 name
@@ -173,16 +212,27 @@ class CredentialStore:
                 if entry.is_expired
             ]
             for name in expired:
-                del self._entries[name]
+                entry = self._entries.pop(name)
+                entry.wipe()
                 logger.info("Credential expired and cleared: %s", name)
 
-    def load(self, service: str, value: bytes, ttl_seconds: int) -> CredentialEntry:
+    def load(
+        self,
+        service: str,
+        value: bytes | bytearray,
+        ttl_seconds: int,
+        *,
+        pinned_policy: PinnedPolicy | None = None,
+        pinned_manifest_mac: str | None = None,
+    ) -> CredentialEntry:
         """Load a decrypted credential into the store.
 
         Args:
             service: Service identifier.
-            value: The decrypted secret bytes.
+            value: The decrypted secret bytes or mutable buffer.
             ttl_seconds: Time-to-live in seconds.
+            pinned_policy: Optional frozen ``PinnedPolicy`` snapshot at unlock time.
+            pinned_manifest_mac: Optional HMAC-SHA256 hex digest of manifest at unlock time.
 
         Returns:
             The created CredentialEntry.
@@ -193,8 +243,13 @@ class CredentialStore:
             value=value,
             loaded_at=now,
             expires_at=now + timedelta(seconds=ttl_seconds),
+            pinned_policy=pinned_policy,
+            pinned_manifest_mac=pinned_manifest_mac,
         )
         with self._lock:
+            existing = self._entries.get(service)
+            if existing is not None:
+                existing.wipe()
             self._entries[service] = entry
         logger.info(
             "Credential loaded: %s (expires in %s)",
@@ -204,41 +259,65 @@ class CredentialStore:
         return entry
 
     def unload(self, service: str) -> bool:
-        """Remove a credential from the store.
+        """Wipe and remove a credential from the store.
 
         Returns:
             True if the credential was found and removed.
         """
         with self._lock:
-            if service in self._entries:
-                del self._entries[service]
+            entry = self._entries.pop(service, None)
+            if entry is not None:
+                entry.wipe()
                 logger.info("Credential unloaded: %s", service)
                 return True
         return False
 
     def unload_all(self) -> int:
-        """Remove all credentials from the store.
+        """Wipe and remove all credentials from the store.
 
         Returns:
             Number of credentials removed.
         """
         with self._lock:
             count = len(self._entries)
+            for entry in self._entries.values():
+                entry.wipe()
             self._entries.clear()
         logger.info("All credentials unloaded (%d)", count)
         return count
 
+    def unload_sleep_sensitive(self) -> list[str]:
+        """Wipe and unload only active entries with ``pinned_policy.lock_on_sleep == True``."""
+        with self._lock:
+            removed: list[str] = []
+            for name, entry in list(self._entries.items()):
+                if (
+                    entry.pinned_policy is not None
+                    and entry.pinned_policy.lock_on_sleep is True
+                ):
+                    entry.wipe()
+                    del self._entries[name]
+                    removed.append(name)
+                    logger.info("Sleep-sensitive credential unloaded: %s", name)
+            return removed
+
+    def clear_pinned_manifest_mac(self) -> None:
+        """Clear ``pinned_manifest_mac`` on active entries while keeping ``pinned_policy``."""
+        with self._lock:
+            for entry in self._entries.values():
+                entry.pinned_manifest_mac = None
+
     def get(self, service: str) -> CredentialEntry | None:
         """Get a credential entry if it exists and hasn't expired.
 
-        Returns None if not found or expired (also clears expired entry).
+        Returns None if not found or expired (also wipes and clears expired entry).
         """
         with self._lock:
             entry = self._entries.get(service)
             if entry is None:
                 return None
             if entry.is_expired:
-                del self._entries[service]
+                self._entries.pop(service).wipe()
                 logger.info("Credential expired on access: %s", service)
                 return None
             return entry
@@ -272,7 +351,7 @@ class CredentialStore:
                 )
             # Clean up expired
             for name in expired:
-                del self._entries[name]
+                self._entries.pop(name).wipe()
             return result
 
 
@@ -433,62 +512,211 @@ class AuditLog:
             self._events.clear()
 
 
-class SocketServer:
-    """Unix domain socket server for CLI ↔ MCP server IPC.
+def _derive_ipc_paths(
+    socket_path: Path,
+    token_path: Path | None,
+    endpoint_path: Path | None,
+) -> tuple[Path, Path]:
+    """Derive token and endpoint descriptor paths from ``socket_path``."""
+    if socket_path.name == "sock":
+        default_token = socket_path.parent / "ipc.token"
+        default_endpoint = socket_path.parent / "ipc.json"
+    else:
+        default_token = socket_path.with_name(f"{socket_path.name}.token")
+        default_endpoint = socket_path.with_name(f"{socket_path.name}.json")
+    return (
+        token_path if token_path is not None else default_token,
+        endpoint_path if endpoint_path is not None else default_endpoint,
+    )
 
-    Accepts JSON-line commands from the CLI to load/unload credentials.
-    Runs in a background thread.
+
+def _recv_exact_from_socket(conn: socket.socket, n: int) -> bytes | None:
+    """Receive exactly ``n`` bytes from a stream socket."""
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = conn.recv(n - len(buf))
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _recv_framed_message(conn: socket.socket) -> bytes | None:
+    """Receive a 4-byte big-endian length-prefixed payload."""
+    header = _recv_exact_from_socket(conn, 4)
+    if not header:
+        return None
+    length = struct.unpack("!I", header)[0]
+    if length > MAX_MESSAGE_BYTES:
+        raise ValueError(f"Message too large: {length}")
+    return _recv_exact_from_socket(conn, length)
+
+
+def _send_framed_message(conn: socket.socket, data: bytes) -> None:
+    """Send a 4-byte big-endian length-prefixed payload."""
+    conn.sendall(struct.pack("!I", len(data)) + data)
+
+
+class SocketServer:
+    """Authenticated cross-platform IPC server for CLI ↔ MCP server communication.
+
+    Supports Unix domain sockets (`AF_UNIX`) as well as authenticated `127.0.0.1`
+    loopback TCP fallback on platforms without `AF_UNIX`. Mutating actions
+    require a per-session bearer token written to ``token_path`` (`0o600`).
     """
 
     def __init__(
         self,
         store: CredentialStore,
         socket_path: Path = DEFAULT_SOCKET_PATH,
+        *,
+        token_path: Path | None = None,
+        endpoint_path: Path | None = None,
+        transport: str = "auto",
+        policy_provider: Callable[[str], PinnedPolicy | None] | None = None,
     ) -> None:
+        if transport not in ("auto", "unix", "tcp"):
+            raise ValueError(
+                f"Unsupported IPC transport {transport!r}; expected 'auto', 'unix', or 'tcp'"
+            )
+        resolved_transport = (
+            ("unix" if hasattr(socket, "AF_UNIX") else "tcp")
+            if transport == "auto"
+            else transport
+        )
+        if resolved_transport == "unix" and not hasattr(socket, "AF_UNIX"):
+            raise RuntimeError("AF_UNIX sockets are not supported on this platform")
+
         self.store = store
         self.socket_path = socket_path
+        self.token_path, self.endpoint_path = _derive_ipc_paths(
+            socket_path, token_path, endpoint_path
+        )
+        self.transport = resolved_transport
+        self.policy_provider = policy_provider
+        self._ipc_token: str = ""
+        self.bound_port: int | None = None
         self._server_socket: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
 
-    def start(self) -> None:
-        """Start the socket server in a background thread."""
-        # Ensure parent directory exists with 0o700 when owned/created
-        parent = self.socket_path.parent
-        parent_existed = parent.exists()
-        parent.mkdir(parents=True, exist_ok=True)
-        if parent.name == ".key-manager" or not parent_existed:
-            os.chmod(parent, 0o700)
+    def _probe_tcp_endpoint(self) -> None:
+        """Raise ``RuntimeError`` if ``self.endpoint_path`` points to a live TCP server."""
+        if not self.endpoint_path.is_file():
+            return
+        try:
+            info = json.loads(self.endpoint_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.endpoint_path.unlink(missing_ok=True)
+            return
 
-        # Inspect any existing socket path before unlinking
-        if self.socket_path.exists() or self.socket_path.is_symlink():
-            st = self.socket_path.lstat()
-            if not stat.S_ISSOCK(st.st_mode):
-                raise RuntimeError(
-                    f"Refusing to overwrite non-socket path: {self.socket_path}"
-                )
-            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        port = info.get("port") if isinstance(info, dict) else None
+        host = info.get("host") if isinstance(info, dict) else None
+        if (
+            host == "127.0.0.1"
+            and isinstance(port, int)
+            and not isinstance(port, bool)
+            and 1 <= port <= 65535
+        ):
+            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
                 probe.settimeout(0.5)
-                probe.connect(str(self.socket_path))
-            except (ConnectionRefusedError, FileNotFoundError):
-                self.socket_path.unlink(missing_ok=True)
-            else:
-                raise RuntimeError(
-                    f"Socket path is already served by a live process: {self.socket_path}"
-                )
+                probe.connect(("127.0.0.1", port))
+                _send_framed_message(probe, json.dumps({"action": "ping"}).encode("utf-8"))
+                raw_resp = _recv_framed_message(probe)
+                if raw_resp:
+                    resp = json.loads(raw_resp)
+                    if isinstance(resp, dict) and resp.get("ok") is True:
+                        raise RuntimeError(
+                            f"IPC endpoint is already served by a live process: 127.0.0.1:{port}"
+                        )
+            except (ConnectionRefusedError, TimeoutError, socket.timeout, OSError, ValueError):
+                pass
             finally:
                 probe.close()
+        self.endpoint_path.unlink(missing_ok=True)
 
-        self._server_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    def start(self) -> None:
+        """Start the socket server in a background thread."""
+        parent = self.socket_path.parent
+        if parent.name == ".key-manager" or not parent.exists():
+            secure_mkdir(parent, 0o700)
+
+        if self.transport == "unix":
+            if self.socket_path.exists() or self.socket_path.is_symlink():
+                st = self.socket_path.lstat()
+                if not stat.S_ISSOCK(st.st_mode):
+                    raise RuntimeError(
+                        f"Refusing to overwrite non-socket path: {self.socket_path}"
+                    )
+                probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    probe.settimeout(0.5)
+                    probe.connect(str(self.socket_path))
+                except (ConnectionRefusedError, FileNotFoundError):
+                    self.socket_path.unlink(missing_ok=True)
+                else:
+                    raise RuntimeError(
+                        f"Socket path is already served by a live process: {self.socket_path}"
+                    )
+                finally:
+                    probe.close()
+
+            self._server_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                self._server_socket.bind(str(self.socket_path))
+                secure_chmod_file(self.socket_path, 0o600)
+                self._server_socket.listen(5)
+                self._server_socket.settimeout(1.0)
+                endpoint_descriptor: dict[str, Any] = {
+                    "transport": "unix",
+                    "socket_path": str(self.socket_path),
+                    "token_path": str(self.token_path),
+                }
+            except Exception:
+                self._server_socket.close()
+                self._server_socket = None
+                raise
+        else:
+            self._probe_tcp_endpoint()
+            self._server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                self._server_socket.bind(("127.0.0.1", 0))
+                self.bound_port = int(self._server_socket.getsockname()[1])
+                self._server_socket.listen(5)
+                self._server_socket.settimeout(1.0)
+                endpoint_descriptor = {
+                    "transport": "tcp",
+                    "host": "127.0.0.1",
+                    "port": self.bound_port,
+                    "token_path": str(self.token_path),
+                }
+            except Exception:
+                self._server_socket.close()
+                self._server_socket = None
+                self.bound_port = None
+                raise
+
         try:
-            self._server_socket.bind(str(self.socket_path))
-            os.chmod(self.socket_path, 0o600)
-            self._server_socket.listen(5)
-            self._server_socket.settimeout(1.0)  # Allow periodic stop checks
+            self._ipc_token = secrets.token_hex(32)
+            atomic_write_bytes(
+                self.token_path, self._ipc_token.encode("utf-8"), 0o600
+            )
+            atomic_write_bytes(
+                self.endpoint_path,
+                json.dumps(endpoint_descriptor).encode("utf-8"),
+                0o600,
+            )
         except Exception:
-            self._server_socket.close()
-            self._server_socket = None
+            self._ipc_token = ""
+            self.bound_port = None
+            self.token_path.unlink(missing_ok=True)
+            self.endpoint_path.unlink(missing_ok=True)
+            if self._server_socket is not None:
+                self._server_socket.close()
+                self._server_socket = None
+            if self.transport == "unix":
+                self.socket_path.unlink(missing_ok=True)
             raise
 
         self._stop_event.clear()
@@ -496,10 +724,14 @@ class SocketServer:
             target=self._accept_loop, daemon=True, name="key-manager-socket"
         )
         self._thread.start()
-        logger.info("Socket server started: %s", self.socket_path)
+        logger.info(
+            "Socket server started (%s): %s",
+            self.transport,
+            self.socket_path if self.transport == "unix" else f"127.0.0.1:{self.bound_port}",
+        )
 
     def stop(self) -> None:
-        """Stop the socket server."""
+        """Stop the socket server and remove socket/token/endpoint artifacts."""
         self._stop_event.set()
         if self._server_socket:
             self._server_socket.close()
@@ -507,9 +739,12 @@ class SocketServer:
         if self._thread:
             self._thread.join(timeout=5)
             self._thread = None
-        # Clean up socket file
-        if self.socket_path.exists():
-            self.socket_path.unlink()
+        if self.transport == "unix":
+            self.socket_path.unlink(missing_ok=True)
+        self.token_path.unlink(missing_ok=True)
+        self.endpoint_path.unlink(missing_ok=True)
+        self._ipc_token = ""
+        self.bound_port = None
         logger.info("Socket server stopped")
 
     def _accept_loop(self) -> None:
@@ -533,7 +768,6 @@ class SocketServer:
         """Handle a single client connection."""
         try:
             conn.settimeout(DEFAULT_SOCKET_TIMEOUT)
-            # Read length-prefixed message
             data = self._recv_message(conn)
             if not data:
                 return
@@ -551,28 +785,16 @@ class SocketServer:
 
     def _recv_message(self, conn: socket.socket) -> bytes | None:
         """Receive a length-prefixed message."""
-        header = self._recv_exact(conn, 4)
-        if not header:
-            return None
-        length = struct.unpack("!I", header)[0]
-        if length > MAX_MESSAGE_BYTES:  # 1MB sanity limit
-            raise ValueError(f"Message too large: {length}")
-        return self._recv_exact(conn, length)
+        return _recv_framed_message(conn)
 
     def _send_message(self, conn: socket.socket, data: bytes) -> None:
         """Send a length-prefixed message."""
-        conn.sendall(struct.pack("!I", len(data)) + data)
+        _send_framed_message(conn, data)
 
     @staticmethod
     def _recv_exact(conn: socket.socket, n: int) -> bytes | None:
         """Receive exactly n bytes."""
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = conn.recv(n - len(buf))
-            if not chunk:
-                return None
-            buf.extend(chunk)
-        return bytes(buf)
+        return _recv_exact_from_socket(conn, n)
 
     def _dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
         """Dispatch a request to the appropriate handler."""
@@ -584,6 +806,18 @@ class SocketServer:
 
         action = request["action"]
 
+        if action in MUTATING_IPC_ACTIONS:
+            token = request.get("token")
+            if (
+                not isinstance(token, str)
+                or not self._ipc_token
+                or not hmac.compare_digest(token, self._ipc_token)
+            ):
+                return {
+                    "ok": False,
+                    "error": "Unauthorized: invalid or missing IPC token",
+                }
+
         if action == "load":
             try:
                 service = validate_service_name(request.get("service"))
@@ -593,22 +827,32 @@ class SocketServer:
             raw_val = request.get("value")
             if not isinstance(raw_val, str):
                 return {"ok": False, "error": "Invalid value: expected base64 string"}
-            try:
-                value = base64.b64decode(raw_val, validate=True)
-            except (binascii.Error, ValueError):
-                return {"ok": False, "error": "Invalid base64 credential value"}
 
             ttl = request.get("ttl", 14400)
             if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0:
                 return {"ok": False, "error": "Invalid ttl: must be a positive integer"}
 
-            entry = self.store.load(service, value, ttl)
-            return {
-                "ok": True,
-                "service": service,
-                "expires_at": entry.expires_at.isoformat(),
-                "ttl_remaining": entry.ttl_display,
-            }
+            raw_buf: bytearray | None = None
+            try:
+                try:
+                    raw_buf = bytearray(base64.b64decode(raw_val, validate=True))
+                except (binascii.Error, ValueError):
+                    return {"ok": False, "error": "Invalid base64 credential value"}
+
+                pinned = (
+                    self.policy_provider(service)
+                    if self.policy_provider is not None
+                    else None
+                )
+                entry = self.store.load(service, raw_buf, ttl, pinned_policy=pinned)
+                return {
+                    "ok": True,
+                    "service": service,
+                    "expires_at": entry.expires_at.isoformat(),
+                    "ttl_remaining": entry.ttl_display,
+                }
+            finally:
+                zero_bytes(raw_buf)
 
         elif action == "unload":
             try:
@@ -651,33 +895,98 @@ class SocketServer:
 
 
 class SocketClient:
-    """Client for communicating with the key-manager socket server."""
+    """Client for communicating with the key-manager IPC server."""
 
     def __init__(
         self,
         socket_path: Path = DEFAULT_SOCKET_PATH,
         timeout: float = DEFAULT_SOCKET_TIMEOUT,
+        *,
+        token_path: Path | None = None,
+        endpoint_path: Path | None = None,
     ) -> None:
         self.socket_path = socket_path
         self.timeout = timeout
+        self.token_path, self.endpoint_path = _derive_ipc_paths(
+            socket_path, token_path, endpoint_path
+        )
+
+    def _connect_socket(self) -> socket.socket:
+        """Open a connected AF_UNIX or strictly-127.0.0.1 AF_INET client socket."""
+        if self.socket_path.exists() and hasattr(socket, "AF_UNIX"):
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sock.settimeout(self.timeout)
+                sock.connect(str(self.socket_path))
+                return sock
+            except Exception:
+                sock.close()
+                raise
+
+        if self.endpoint_path.is_file():
+            try:
+                info = json.loads(self.endpoint_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise ConnectionError(
+                    f"Invalid IPC endpoint descriptor at {self.endpoint_path}"
+                ) from exc
+            if not isinstance(info, dict):
+                raise ConnectionError(
+                    f"Invalid IPC endpoint descriptor at {self.endpoint_path}"
+                )
+
+            if info.get("transport") == "unix" and hasattr(socket, "AF_UNIX"):
+                raw_unix = info.get("socket_path")
+                if not isinstance(raw_unix, str) or not Path(raw_unix).exists():
+                    raise ConnectionError(
+                        f"Key-manager socket not found at {self.socket_path}. "
+                        "Is the MCP server running?"
+                    )
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    sock.settimeout(self.timeout)
+                    sock.connect(raw_unix)
+                    return sock
+                except Exception:
+                    sock.close()
+                    raise
+
+            host = info.get("host")
+            if host != "127.0.0.1":
+                raise ValueError(f"Refusing non-loopback IPC host: {host!r}")
+            port = info.get("port")
+            if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+                raise ValueError(f"Invalid IPC port: {port!r}")
+
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                sock.settimeout(self.timeout)
+                sock.connect(("127.0.0.1", port))
+                return sock
+            except Exception:
+                sock.close()
+                raise
+
+        raise ConnectionError(
+            f"Key-manager socket not found at {self.socket_path}. "
+            "Is the MCP server running?"
+        )
 
     def _send_request(self, request: dict[str, Any]) -> dict[str, Any]:
         """Send a request and receive a response."""
-        if not self.socket_path.exists():
-            raise ConnectionError(
-                f"Key-manager socket not found at {self.socket_path}. "
-                "Is the MCP server running?"
-            )
+        payload = dict(request)
+        if (
+            payload.get("action") in MUTATING_IPC_ACTIONS
+            and "token" not in payload
+            and self.token_path.is_file()
+        ):
+            payload["token"] = self.token_path.read_text(encoding="utf-8").strip()
 
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock = self._connect_socket()
         try:
-            sock.settimeout(self.timeout)
-            sock.connect(str(self.socket_path))
-            # Send length-prefixed request
-            data = json.dumps(request).encode()
+            data = json.dumps(payload).encode()
             sock.sendall(struct.pack("!I", len(data)) + data)
 
-            # Receive length-prefixed response
             header = self._recv_exact(sock, 4)
             if not header:
                 raise ConnectionError("No response from server")
@@ -695,13 +1004,7 @@ class SocketClient:
     @staticmethod
     def _recv_exact(sock: socket.socket, n: int) -> bytes | None:
         """Receive exactly n bytes."""
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = sock.recv(n - len(buf))
-            if not chunk:
-                return None
-            buf.extend(chunk)
-        return bytes(buf)
+        return _recv_exact_from_socket(sock, n)
 
     def ping(self) -> bool:
         """Check if the server is running."""
@@ -712,14 +1015,14 @@ class SocketClient:
             return False
 
     def load_credential(
-        self, service: str, value: bytes, ttl_seconds: int
+        self, service: str, value: bytes | bytearray, ttl_seconds: int
     ) -> dict[str, Any]:
         """Load a credential into the running server's store."""
         return self._send_request(
             {
                 "action": "load",
                 "service": service,
-                "value": base64.b64encode(value).decode(),
+                "value": base64.b64encode(bytes(value)).decode(),
                 "ttl": ttl_seconds,
             }
         )

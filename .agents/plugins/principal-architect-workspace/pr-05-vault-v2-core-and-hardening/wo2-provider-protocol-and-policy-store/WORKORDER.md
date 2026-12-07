@@ -4,7 +4,7 @@ wo_id: WO-05.2
 pr_id: PR-05
 title: UnlockProvider Protocol, Policy-Pinned Manifest & Zeroable Authenticated Store
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/providers/__init__.py
 - key_manager/providers/base.py
@@ -28,7 +28,25 @@ verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/b
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 725bf33e0e983674f1eb26ec9141bf67ea7e95b0d538ab9a162e14dbf532bb7b
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 3
+  receipt_id: rcpt_7b410c1db855
+  commit_sha: cae7d9c84248199e690aa4c114bb0ff1deb23ace
+  files_modified:
+  - key_manager/manifest.py
+  - key_manager/providers/__init__.py
+  - key_manager/providers/base.py
+  - key_manager/store.py
+  - tests/test_manifest.py
+  - tests/test_providers_base.py
+  - tests/test_store.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 357 passed in 23.25s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-05.2 — UnlockProvider Protocol, Policy-Pinned Manifest & Zeroable Authenticated Store
@@ -165,4 +183,27 @@ Implement the pluggable `UnlockProvider` protocol, `ProviderRegistry`, and zeroa
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+1. **Pluggable `UnlockProvider` Protocol, `ProviderRegistry`, and `VaultSessionStore` (`key_manager/providers/base.py`, `key_manager/providers/__init__.py`):**
+   - Implemented `ProviderError`, `ProviderUnavailableError`, `UserCancelledError`, frozen `ProviderStatus` with `to_dict()`, `@runtime_checkable class UnlockProvider`, and thread-safe `VaultSessionStore` holding `Share_session` in a zeroable `bytearray(32)` buffer with bounded TTL (`28800s` default), defensive copy on `get_share()`, automatic expiry zeroing, and instant `seal()`.
+   - Implemented `ProviderRegistry` with `register`, `unregister`, `get`, `get_available`, registration-ordered `probe_all`, mechanical enforcement of `TAP_SLOT_TYPES` and `enforces_user_presence`, and conditional `discover_default_providers()` skipping missing PR-06/PR-07 modules cleanly.
+2. **Policy-Pinned Manifest & SSH Service Resolution (`key_manager/manifest.py`):**
+   - Added frozen `PinnedPolicy` and extended `ServiceConfig` with `allowed_commands`, `allow_shell` (auto-defaulting to `len(allowed_commands) == 0` and rejecting `allow_shell=True` when `allowed_commands` is non-empty), `lock_on_sleep`, `confirm_each_use`, and `ssh_managed_in_vault`, plus `policy_snapshot()` and backward-compatible YAML serialization/deserialization.
+   - Updated `Manifest.save()` to use `secure_mkdir` and `atomic_write_bytes` from `key_manager.platform_sec`, and added deterministic `canonical_bytes()`, `canonical_sha256()`, and `resolve_ssh_service(host, service=None)`.
+3. **Zeroable Memory Store & Authenticated Cross-Platform IPC (`key_manager/store.py`):**
+   - Upgraded `CredentialEntry` to hold secrets in a mutable `bytearray` (`secret_buffer`), preserving `.value` compatibility while adding `wipe()`, `pinned_policy`, and `pinned_manifest_mac`.
+   - Updated `CredentialStore` to wipe buffers on `unload()`, `unload_all()`, `load()` overwrite, and TTL expiration (`get()`, `status()`, `_sweep_expired()`), and added `unload_sleep_sensitive()` and `clear_pinned_manifest_mac()`.
+   - Hardened `SocketServer` and `SocketClient` with `MUTATING_IPC_ACTIONS` (`load`, `unload`, `unload_all`) bearer-token authentication (`ipc.token` / `<name>.token` at `0o600`), `policy_provider` pinning + decoded buffer zeroing on `load`, and `127.0.0.1` loopback TCP fallback (`ipc.json` / `<name>.json`).
+4. **Unit Tests (`tests/test_providers_base.py`, `tests/test_manifest.py`, `tests/test_store.py`):**
+   - Added 33 new unit tests covering `ProviderStatus`, `UnlockProvider`, `ProviderRegistry`, `VaultSessionStore`, v2 `ServiceConfig`/`PinnedPolicy`/`Manifest` canonical serialization and SSH resolution, `CredentialStore` buffer zeroing and sleep unloading, and bearer-token/TCP loopback IPC.
+
+### Verification Results
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`: **357 passed** (0 failures, 0 regressions).
+
+### Distillation Notes
+- **decisions_made:**
+  - Ordered `SocketServer.start()` to validate non-socket paths and probe live Unix/TCP endpoints *before* generating and atomically writing `token_path` and `endpoint_path`, ensuring a colliding server startup failure never clobbers a live server's `ipc.token` or `ipc.json`.
+  - Normalized `ServiceConfig.allowed_commands` in `__post_init__` (stripping whitespace, rejecting control characters and empty strings) and omitted default `allow_shell` values from `to_dict()` so existing v1 YAML round-trips stay 100% identical.
+  - Derived per-socket `.token`/`.json` names when `socket_path.name != "sock"` and canonical `ipc.token`/`ipc.json` when `socket_path.name == "sock"`, isolating parallel `/tmp/km_*.sock` tests cleanly.
+- **dead_ends:**
+  - None encountered.

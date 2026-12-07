@@ -37,9 +37,9 @@ work_orders:
   title: UnlockProvider Protocol, Policy-Pinned Manifest & Zeroable Authenticated
     Store
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: cae7d9c84248199e690aa4c114bb0ff1deb23ace
 - id: WO-05.3
   slug: wo3-private-ssh-agent-and-isolation
   title: Isolated Private SSH Agent Lifecycle & In-Memory Vault Key Loading
