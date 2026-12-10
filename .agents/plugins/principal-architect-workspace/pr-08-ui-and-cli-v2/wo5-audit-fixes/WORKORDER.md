@@ -5,7 +5,7 @@ pr_id: PR-08
 title: Clear Stale Vault v2 manifest_mac After CLI Manifest Mutations (Audit Round
   1 Fix)
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/cli.py
 - tests/test_cli.py
@@ -27,7 +27,20 @@ verification_command: cd ui && npm run typecheck && npm test && cd .. && /Users/
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 3a19766519c0b29b3bf97d919c27a831ff734729f6d4e0db8814cc9ed81b475a
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 3
+  receipt_id: rcpt_ef96581b2a39
+  commit_sha: 4c20db22eaf19a830967bdd8fbb9c3cddf4afeea
+  files_modified:
+  - key_manager/cli.py
+  - tests/test_cli.py
+  verification_summary: 'cd ui && npm run typecheck && npm test && cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 650 passed in 34.71s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-08.5 — Clear Stale Vault v2 `manifest_mac` After CLI Manifest Mutations (Audit Round 1 Fix)
@@ -69,4 +82,27 @@ Remediate Cold-Firewall Audit Round 1 `BLOCKING-1` (`edge_cases`): when `key-man
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary
+- Added `_clear_manifest_mac_if_v2(vault: Vault)` in `key_manager/cli.py`, mirroring `_clear_v2_manifest_mac()` in `key_manager/server.py`: when Vault v2 is initialized and `meta.manifest_mac is not None`, sets `meta.manifest_mac = None` and persists via `vault.save_metadata(meta)`.
+- Invoked `_clear_manifest_mac_if_v2(_vault())` immediately after `manifest.save()` in `cmd_add`, `cmd_generate`, and `cmd_remove`.
+- Audited all `manifest.save()` call sites in `key_manager/cli.py`:
+  - `cmd_add`: clears `manifest_mac` via `_clear_manifest_mac_if_v2(_vault())`.
+  - `cmd_import` (v2 branch): re-signs `manifest_mac` with a live `vmk` via `_sign_manifest_if_present(vault, manifest, vmk)`.
+  - `cmd_import` (legacy v1 branch): only executes when `vault.is_v2_initialized()` is `False`.
+  - `cmd_generate`: clears `manifest_mac` via `_clear_manifest_mac_if_v2(_vault())`.
+  - `cmd_remove`: clears `manifest_mac` via `_clear_manifest_mac_if_v2(_vault())`.
+- Added isolated regression test `TestCLIVaultV2.test_cli_manifest_mutations_clear_stale_v2_manifest_mac` in `tests/test_cli.py` verifying that `init` signs `manifest_mac`, and `add`, `generate`, and `remove` each clear `meta.manifest_mac` to `None` so subsequent `verify_manifest_bytes` / re-sign flows succeed without `manifest_mac mismatch`.
+
+### Files Modified
+- `key_manager/cli.py`
+- `tests/test_cli.py`
+
+### Decisions Made
+- Mirrored `server.py`'s `_clear_v2_manifest_mac()` semantics directly in `_clear_manifest_mac_if_v2(vault)` rather than prompting for VMK unwrap during `add`/`generate`/`remove`, preserving non-interactive CLI manifest edits while allowing the next Vault v2 unlock to verify and re-sign `manifest.yaml` cleanly.
+
+### Dead Ends
+- None.
+
+### Verification
+- Command: `cd ui && npm run typecheck && npm test && cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`
+- Result: `tsc --noEmit` passed; Vitest 4 files / 53 passed; pytest 650 passed (0 failed).

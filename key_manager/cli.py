@@ -123,6 +123,15 @@ def _sign_manifest_if_present(vault: Vault, manifest: Manifest, vmk: bytearray) 
         vault.sign_manifest_bytes(manifest.canonical_bytes(), vmk)
 
 
+def _clear_manifest_mac_if_v2(vault: Vault) -> None:
+    """Clear stale manifest_mac after a CLI manifest mutation without VMK unwrap."""
+    if vault.is_v2_initialized():
+        meta = vault.load_metadata()
+        if meta.manifest_mac is not None:
+            meta.manifest_mac = None
+            vault.save_metadata(meta)
+
+
 def _enroll_tap_slot(
     vault: Vault,
     registry: ProviderRegistry,
@@ -880,6 +889,7 @@ def cmd_add(args: argparse.Namespace) -> None:
 
     manifest.add_service(config)
     manifest.save()
+    _clear_manifest_mac_if_v2(_vault())
     print(f"✅ Service '{name}' added to manifest")
 
 
@@ -1094,6 +1104,7 @@ def cmd_generate(args: argparse.Namespace) -> None:
     )
     manifest.add_service(config)
     manifest.save()
+    _clear_manifest_mac_if_v2(_vault())
 
     print("✅ Key pair generated:")
     print(f"   Private: {key_path}")
@@ -1113,6 +1124,7 @@ def cmd_remove(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     manifest.save()
+    _clear_manifest_mac_if_v2(_vault())
     print(f"✅ Service '{service}' removed from manifest")
 
     # Offer to delete vault file
