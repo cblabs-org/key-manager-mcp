@@ -7,6 +7,7 @@ import {
 } from "../shared/ttl";
 import {
   formatTapUnlockCta,
+  formatUseTapInsteadLabel,
   isValidServiceName,
   resolvePrimaryTapSlot,
   type AddServiceInput,
@@ -331,10 +332,10 @@ function renderLockedImportBody(
           "button",
           {
             type: "button",
-            className: "btn uc-auth-toggle",
+            className: "btn btn-ghost btn-sm uc-auth-toggle",
             disabled: state.busy,
           },
-          useV2Tap ? "Use Master Password" : "Use Touch ID / Security Key",
+          useV2Tap ? "Try another way" : formatUseTapInsteadLabel(activeSlot),
         )
       : null;
 
@@ -493,7 +494,7 @@ function renderLockedUnlockForm(
 
   const copyCliBtn = el(
     "button",
-    { type: "button", className: "btn" },
+    { type: "button", className: "btn btn-ghost btn-sm" },
     "Copy CLI",
   );
   copyCliBtn.addEventListener("click", () => {
@@ -513,7 +514,7 @@ function renderLockedUnlockForm(
       "button",
       {
         type: "submit",
-        className: "btn btn-primary",
+        className: "btn btn-primary uc-tap-primary-btn",
         disabled: state.busy || cooldownSec > 0,
         dataset: { ucSubmitUnlock: "true" },
       },
@@ -546,10 +547,10 @@ function renderLockedUnlockForm(
       "button",
       {
         type: "button",
-        className: "btn uc-auth-toggle",
+        className: "btn btn-ghost btn-sm uc-auth-toggle",
         disabled: state.busy,
       },
-      "Use Master Password",
+      "Try another way",
     );
     usePwBtn.addEventListener("click", () => {
       callbacks.onAuthModeChange("password");
@@ -566,6 +567,7 @@ function renderLockedUnlockForm(
         noValidate: true,
         ariaLabel: `Unlock ${entry.service}`,
       },
+      el("div", { className: "uc-tap-primary-row" }, submitBtn),
       el(
         "div",
         {
@@ -575,7 +577,12 @@ function renderLockedUnlockForm(
         slotField?.container ?? null,
       ),
       tapStatusEl,
-      el("div", { className: "uc-actions" }, submitBtn, usePwBtn, copyCliBtn),
+      el(
+        "div",
+        { className: "uc-secondary-actions" },
+        usePwBtn,
+        copyCliBtn,
+      ),
       feedback.element,
     );
 
@@ -626,10 +633,10 @@ function renderLockedUnlockForm(
         "button",
         {
           type: "button",
-          className: "btn uc-auth-toggle",
+          className: "btn btn-ghost btn-sm uc-auth-toggle",
           disabled: state.busy,
         },
-        "Use Touch ID / Security Key",
+        formatUseTapInsteadLabel(activeSlot),
       )
     : null;
   if (useTapBtn) {
@@ -899,10 +906,10 @@ function renderUnlockedView(
           "button",
           {
             type: "button",
-            className: "btn btn-sm uc-auth-toggle",
+            className: "btn btn-ghost btn-sm uc-auth-toggle",
             disabled: state.busy,
           },
-          "Use Master Password",
+          "Try another way",
         );
         usePwBtn.addEventListener("click", () => {
           callbacks.onAuthModeChange("password");
@@ -991,10 +998,10 @@ function renderUnlockedView(
               "button",
               {
                 type: "button",
-                className: "btn btn-sm uc-auth-toggle",
+                className: "btn btn-ghost btn-sm uc-auth-toggle",
                 disabled: state.busy,
               },
-              "Use Touch ID / Security Key",
+              formatUseTapInsteadLabel(activeSlot),
             )
           : null;
         if (useTapBtn) {
@@ -1410,11 +1417,11 @@ function renderUnknownView(
           "button",
           {
             type: "button",
-            className: "btn uc-auth-toggle",
+            className: "btn btn-ghost btn-sm uc-auth-toggle",
             disabled: state.busy,
             hidden: draft.type !== "secret",
           },
-          useV2Tap ? "Use Master Password" : "Use Touch ID / Security Key",
+          useV2Tap ? "Try another way" : formatUseTapInsteadLabel(activeSlot),
         )
       : null;
 

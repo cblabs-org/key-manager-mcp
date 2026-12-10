@@ -29,9 +29,9 @@ work_orders:
   slug: wo1-one-click-least-friction-unlock-ux
   title: One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix)
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 2
+  commit_sha: a953aacbaacdabeaa21582b5403a1d1b1787ce8e
 ---
 
 # PR-09 — One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix)

@@ -5,6 +5,9 @@ import {
   TTL_PRESETS,
 } from "../shared/ttl";
 import {
+  formatRetryTapLabel,
+  formatTapUnlockCta,
+  formatTapWaitingLabel,
   getEnrolledAvailableTapSlots,
   isValidServiceName,
   resolvePrimaryTapSlot,
@@ -29,6 +32,7 @@ export type VaultTab = "vault" | "audit";
 export type DrawerKind = "unlock" | "extend" | null;
 export type BannerTone = "info" | "success" | "warning" | "danger";
 export type CardAuthMode = "tap" | "password";
+export type CardBusyAction = "tap" | "password" | "lock" | null;
 
 export interface V2AuthContext {
   isV2?: boolean;
@@ -56,6 +60,7 @@ export interface ServiceCardUiState {
   inlineError: string | null;
   cooldownUntilMs: number | null;
   busy: boolean;
+  busyAction?: CardBusyAction;
   feedbackText: string | null;
 }
 
@@ -177,7 +182,226 @@ export function createCardUiState(
     inlineError: null,
     cooldownUntilMs: null,
     busy: false,
+    busyAction: null,
     feedbackText: null,
+  };
+}
+
+export type CardPrimaryAction =
+  | {
+      kind: "tap_unlock";
+      label: string;
+      waitingLabel: string;
+      slot: KeySlotSummary;
+    }
+  | {
+      kind: "tap_extend";
+      label: string;
+      waitingLabel: string;
+      slot: KeySlotSummary;
+    }
+  | {
+      kind: "drawer_unlock";
+      label: "Unlock";
+    }
+  | {
+      kind: "import_secret";
+      label: "Import Secret";
+    }
+  | {
+      kind: "copy_oauth";
+      label: "Copy Unlock Command";
+    }
+  | {
+      kind: "lock";
+      label: "Lock";
+    };
+
+export interface CardActionPlan {
+  tapEligible: boolean;
+  availableTapSlots: KeySlotSummary[];
+  activeSlot: KeySlotSummary | null;
+  alternativeTapSlots: KeySlotSummary[];
+  primaryAction: CardPrimaryAction;
+  secondaryDrawerToggle: {
+    label: "Try another way" | "Options" | "Extend TTL";
+    drawerKind: "unlock" | "extend";
+    quiet: boolean;
+  } | null;
+  showLockButton: boolean;
+  showCopyCli: boolean;
+  showMigrateToV2: boolean;
+  drawerTapButton: {
+    label: string;
+    slot: KeySlotSummary;
+    isRetry: boolean;
+  } | null;
+}
+
+/**
+ * Compute the Google-auth least-friction button and inline drawer hierarchy
+ * for a Vault Console service card.
+ */
+export function resolveCardActionPlan(
+  svc: ServiceSummary,
+  ui: Pick<ServiceCardUiState, "selectedSlotId" | "inlineError">,
+  vaultSecurity: VaultSecuritySummary | null | undefined,
+): CardActionPlan {
+  const showMigrateToV2 =
+    svc.vault_format === "v1" && vaultSecurity?.vault_version === "v2";
+
+  const canTapService =
+    isServiceTapEligible(svc, vaultSecurity) &&
+    !(svc.status === "locked" && svc.type === "secret" && !svc.has_vault_file);
+  const availableTapSlots = canTapService
+    ? getEnrolledAvailableTapSlots(vaultSecurity)
+    : [];
+  const activeSlot = canTapService
+    ? resolvePrimaryTapSlot(vaultSecurity, ui.selectedSlotId)
+    : null;
+  const tapEligible = Boolean(canTapService && activeSlot);
+  const alternativeTapSlots =
+    tapEligible && activeSlot
+      ? availableTapSlots.filter((s) => s.slot_id !== activeSlot.slot_id)
+      : [];
+
+  if (svc.status === "unlocked") {
+    if (svc.type === "oauth") {
+      return {
+        tapEligible: false,
+        availableTapSlots: [],
+        activeSlot: null,
+        alternativeTapSlots: [],
+        primaryAction: { kind: "lock", label: "Lock" },
+        secondaryDrawerToggle: null,
+        showLockButton: true,
+        showCopyCli: false,
+        showMigrateToV2,
+        drawerTapButton: null,
+      };
+    }
+
+    if (tapEligible && activeSlot) {
+      const isRetry = Boolean(ui.inlineError);
+      return {
+        tapEligible: true,
+        availableTapSlots,
+        activeSlot,
+        alternativeTapSlots,
+        primaryAction: {
+          kind: "tap_extend",
+          label: formatTapUnlockCta(activeSlot, "extend"),
+          waitingLabel: formatTapWaitingLabel(activeSlot),
+          slot: activeSlot,
+        },
+        secondaryDrawerToggle: {
+          label: "Options",
+          drawerKind: "extend",
+          quiet: true,
+        },
+        showLockButton: true,
+        showCopyCli: false,
+        showMigrateToV2,
+        drawerTapButton: {
+          label: isRetry
+            ? formatRetryTapLabel(activeSlot)
+            : formatTapUnlockCta(activeSlot, "extend"),
+          slot: activeSlot,
+          isRetry,
+        },
+      };
+    }
+
+    return {
+      tapEligible: false,
+      availableTapSlots: [],
+      activeSlot: null,
+      alternativeTapSlots: [],
+      primaryAction: { kind: "lock", label: "Lock" },
+      secondaryDrawerToggle: {
+        label: "Extend TTL",
+        drawerKind: "extend",
+        quiet: false,
+      },
+      showLockButton: true,
+      showCopyCli: false,
+      showMigrateToV2,
+      drawerTapButton: null,
+    };
+  }
+
+  if (svc.type === "oauth") {
+    return {
+      tapEligible: false,
+      availableTapSlots: [],
+      activeSlot: null,
+      alternativeTapSlots: [],
+      primaryAction: { kind: "copy_oauth", label: "Copy Unlock Command" },
+      secondaryDrawerToggle: null,
+      showLockButton: false,
+      showCopyCli: false,
+      showMigrateToV2,
+      drawerTapButton: null,
+    };
+  }
+
+  if (svc.type === "secret" && !svc.has_vault_file) {
+    return {
+      tapEligible: false,
+      availableTapSlots: [],
+      activeSlot: null,
+      alternativeTapSlots: [],
+      primaryAction: { kind: "import_secret", label: "Import Secret" },
+      secondaryDrawerToggle: null,
+      showLockButton: false,
+      showCopyCli: false,
+      showMigrateToV2,
+      drawerTapButton: null,
+    };
+  }
+
+  if (tapEligible && activeSlot) {
+    const isRetry = Boolean(ui.inlineError);
+    return {
+      tapEligible: true,
+      availableTapSlots,
+      activeSlot,
+      alternativeTapSlots,
+      primaryAction: {
+        kind: "tap_unlock",
+        label: formatTapUnlockCta(activeSlot, "unlock"),
+        waitingLabel: formatTapWaitingLabel(activeSlot),
+        slot: activeSlot,
+      },
+      secondaryDrawerToggle: {
+        label: "Try another way",
+        drawerKind: "unlock",
+        quiet: true,
+      },
+      showLockButton: false,
+      showCopyCli: true,
+      showMigrateToV2,
+      drawerTapButton: {
+        label: isRetry
+          ? formatRetryTapLabel(activeSlot)
+          : formatTapUnlockCta(activeSlot, "unlock"),
+        slot: activeSlot,
+        isRetry,
+      },
+    };
+  }
+
+  return {
+    tapEligible: false,
+    availableTapSlots: [],
+    activeSlot: null,
+    alternativeTapSlots: [],
+    primaryAction: { kind: "drawer_unlock", label: "Unlock" },
+    secondaryDrawerToggle: null,
+    showLockButton: false,
+    showCopyCli: true,
+    showMigrateToV2,
+    drawerTapButton: null,
   };
 }
 
@@ -331,11 +555,6 @@ export function mergeVaultPayload(
   options: { applyOpenParams?: boolean } = {},
 ): VaultState {
   const nextVaultSecurity = payload.vault_security ?? state.vaultSecurity;
-  const vaultUpgradedOrHydrated =
-    state.vaultSecurity?.vault_version !== nextVaultSecurity?.vault_version ||
-    (state.vaultSecurity !== null &&
-      !isVaultTapAvailable(state.vaultSecurity) &&
-      isVaultTapAvailable(nextVaultSecurity));
 
   const availableTapSlotIds = new Set(
     getEnrolledAvailableTapSlots(nextVaultSecurity).map((s) => s.slot_id),
@@ -358,17 +577,14 @@ export function mergeVaultPayload(
       let cooldownUntilMs = prev.cooldownUntilMs;
       let authMode: CardAuthMode = prev.authMode;
       let selectedSlotId: string | null = prev.selectedSlotId;
-      let statusChanged = false;
 
       if (svc.status === "unlocked" && openDrawer === "unlock") {
         openDrawer = null;
         inlineError = null;
         cooldownUntilMs = null;
-        statusChanged = true;
       } else if (svc.status === "locked" && openDrawer === "extend") {
         openDrawer = null;
         inlineError = null;
-        statusChanged = true;
       }
 
       if (!canTap) {
@@ -381,10 +597,7 @@ export function mergeVaultPayload(
         ) {
           selectedSlotId = defaultTapSlotId;
         }
-        if (
-          (statusChanged || vaultUpgradedOrHydrated) &&
-          openDrawer === null
-        ) {
+        if (openDrawer === null) {
           authMode = "tap";
         }
       }
@@ -466,7 +679,8 @@ export function mergeVaultPayload(
 
 /**
  * Apply an unlock/extend error to a card's UI state.
- * On tap failure/cancellation, transitions `authMode` from `"tap"` to `"password"`
+ * On tap failure/cancellation, transitions `authMode` to `"password"` and
+ * automatically opens the fallback drawer (`openDrawer = drawerMode ?? openDrawer ?? "unlock"`)
  * while preserving `ttlPreset` and `customTtl`.
  */
 export function applyCardUnlockFailure(
@@ -475,6 +689,7 @@ export function applyCardUnlockFailure(
   options: {
     retryAfterSeconds?: number;
     fromTap?: boolean;
+    drawerMode?: "unlock" | "extend";
     nowMs?: number;
   } = {},
 ): ServiceCardUiState {
@@ -486,6 +701,10 @@ export function applyCardUnlockFailure(
   return {
     ...cardState,
     busy: false,
+    busyAction: null,
+    openDrawer: options.fromTap
+      ? (options.drawerMode ?? cardState.openDrawer ?? "unlock")
+      : cardState.openDrawer,
     authMode: options.fromTap ? "password" : cardState.authMode,
     inlineError: error,
     cooldownUntilMs: retryAfter,
