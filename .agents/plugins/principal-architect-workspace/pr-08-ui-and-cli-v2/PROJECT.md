@@ -56,9 +56,9 @@ work_orders:
   slug: wo4-cli-v2-plugin-and-docs
   title: Upgrade CLI to Vault v2, Cross-Platform Plugin Launcher, Rules, Skill & Docs
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 4
+  commit_sha: 73403e54a44c03546b01777eb321ca1e7e4151d8
 ---
 
 # PR-08 — MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs

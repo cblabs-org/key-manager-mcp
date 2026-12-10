@@ -2,6 +2,16 @@
 set -eu
 
 # Launch key_manager.server cleanly over stdio without writing to stdout.
+# Delegates to the cross-platform launch_vault.py helper when python3 is available.
+
+SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+if [ -f "${SCRIPT_DIR}/launch_vault.py" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    exec python3 "${SCRIPT_DIR}/launch_vault.py"
+  elif [ -x /usr/bin/python3 ]; then
+    exec /usr/bin/python3 "${SCRIPT_DIR}/launch_vault.py"
+  fi
+fi
 
 resolve_realpath() {
   target="$1"
