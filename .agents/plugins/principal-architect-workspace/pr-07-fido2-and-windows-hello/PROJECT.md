@@ -22,7 +22,7 @@ charter:
     -v
   charter_locked: true
   charter_hash: c35d096200eac1a14810c340f73742791cf1dff2063fd76fcf5f645803084c0e
-status: STAGED_FOR_AUDIT
+status: AUDIT_APPROVED
 approved_at: '2026-12-07T13:22:27.083912Z'
 github_pr: 7
 work_orders:
