@@ -5,11 +5,19 @@ import {
   formatCountdown,
   getTtlUrgency,
 } from "../shared/ttl";
-import type { ServiceSummary } from "../shared/types";
+import {
+  formatTapUnlockCta,
+  getEnrolledAvailableTapSlots,
+  resolvePrimaryTapSlot,
+  type ServiceSummary,
+  type VaultSecuritySummary,
+} from "../shared/types";
 import {
   buildCliUnlockCommand,
   getCooldownRemainingSeconds,
+  isServiceTapEligible,
   resolveEffectiveTtl,
+  type CardAuthMode,
   type DrawerKind,
   type ServiceCardUiState,
   type VaultState,
@@ -28,15 +36,24 @@ export interface ServiceCardsCallbacks {
     ttlPreset: string,
     customTtl: string,
   ) => void;
+  onAuthModeChanged: (service: string, authMode: CardAuthMode) => void;
+  onSlotSelectionChanged: (service: string, slotId: string) => void;
   onSubmitUnlock: (
     service: string,
     password: string,
     ttl: string,
     mode: "unlock" | "extend",
   ) => Promise<void>;
+  onSubmitTapUnlock: (
+    service: string,
+    ttl: string,
+    slotId: string | null,
+    mode: "unlock" | "extend",
+  ) => Promise<void>;
   onLockService: (service: string) => Promise<void>;
   onOpenImportDialog: (service: ServiceSummary) => void;
   onOpenDeleteDialog: (service: ServiceSummary) => void;
+  onOpenMigrateDialog: () => void;
   onCopyCommand: (service: string, command: string, label: string) => Promise<void>;
   onPinToPrompt: (service: ServiceSummary) => Promise<void>;
   onNotifyAgent: (service: ServiceSummary) => Promise<void>;
@@ -47,11 +64,16 @@ export interface ServiceCardsCallbacks {
 function buildCardSignature(
   svc: ServiceSummary,
   ui: ServiceCardUiState,
+  vaultSecurity: VaultSecuritySummary | null,
   isFocused: boolean,
   caps: VaultCapabilities,
   nowMs: number,
 ): string {
   const hasCooldown = getCooldownRemainingSeconds(ui.cooldownUntilMs, nowMs) > 0;
+  const tapEligible = isServiceTapEligible(svc, vaultSecurity);
+  const tapSlotSig = tapEligible
+    ? getEnrolledAvailableTapSlots(vaultSecurity).map((s) => `${s.slot_id}:${s.label}`)
+    : [];
   return JSON.stringify([
     svc.type,
     svc.status,
@@ -65,10 +87,20 @@ function buildCardSignature(
     svc.unlock_command,
     svc.has_vault_file,
     svc.cli_unlock_command,
+    svc.vault_format ?? null,
+    svc.lock_on_sleep ?? null,
+    svc.confirm_each_use ?? null,
+    svc.allowed_commands ?? null,
+    svc.ssh_managed_in_vault ?? null,
     ui.openDrawer,
+    ui.authMode,
+    ui.selectedSlotId,
     ui.inlineError,
     ui.busy,
     hasCooldown,
+    tapEligible,
+    tapSlotSig,
+    vaultSecurity?.vault_version ?? null,
     isFocused,
     caps.canUpdateModelContext,
     caps.canSendMessage,
@@ -118,27 +150,58 @@ function renderMetadataList(svc: ServiceSummary): HTMLElement | null {
   );
 }
 
+function renderPolicyBadges(svc: ServiceSummary): HTMLElement | null {
+  const pills: HTMLElement[] = [];
+
+  if (svc.vault_format === "v1") {
+    pills.push(el("span", { className: "badge badge-warning" }, "v1 legacy"));
+  }
+  if (svc.type === "ssh" && svc.ssh_managed_in_vault) {
+    pills.push(el("span", { className: "badge badge-info" }, "Vault SSH"));
+  }
+  if (svc.lock_on_sleep) {
+    pills.push(el("span", { className: "badge" }, "Lock on sleep"));
+  }
+  if (svc.confirm_each_use) {
+    pills.push(el("span", { className: "badge badge-info" }, "Confirm each use"));
+  }
+  if (svc.allowed_commands && svc.allowed_commands.length > 0) {
+    const joined = svc.allowed_commands.join(", ");
+    const preview =
+      joined.length > 40 ? `${joined.slice(0, 37)}...` : joined;
+    pills.push(
+      el(
+        "span",
+        { className: "badge km-mono", title: `Allowed commands: ${joined}` },
+        `Allowed cmds: ${preview}`,
+      ),
+    );
+  }
+
+  if (pills.length === 0) {
+    return null;
+  }
+  return el("div", { className: "vault-policy-badges" }, ...pills);
+}
+
 function renderInlineDrawer(
   svc: ServiceSummary,
   ui: ServiceCardUiState,
+  vaultSecurity: VaultSecuritySummary | null,
   mode: "unlock" | "extend",
   callbacks: ServiceCardsCallbacks,
   nowMs: number,
 ): HTMLElement {
   const safeId = svc.service.replace(/[^a-zA-Z0-9_-]/g, "_");
-  const pwLabel = svc.type === "ssh" ? "SSH Passphrase" : "Vault Password";
   const cooldownSec = getCooldownRemainingSeconds(ui.cooldownUntilMs, nowMs);
-
-  const pwField = createPasswordInput({
-    id: `pw-${mode}-${safeId}`,
-    name: `${mode}_password`,
-    label: pwLabel,
-    autocomplete: "current-password",
-    required: true,
-    autofocus: true,
-    placeholder:
-      svc.type === "ssh" ? "Enter SSH key passphrase" : "Enter vault password",
-  });
+  const tapEligible = isServiceTapEligible(svc, vaultSecurity);
+  const availableTapSlots = tapEligible
+    ? getEnrolledAvailableTapSlots(vaultSecurity)
+    : [];
+  const activeSlot = tapEligible
+    ? resolvePrimaryTapSlot(vaultSecurity, ui.selectedSlotId)
+    : null;
+  const useTap = Boolean(tapEligible && activeSlot && ui.authMode === "tap");
 
   const ttlPicker = createTtlPicker({
     idPrefix: `${mode}-${safeId}`,
@@ -150,11 +213,7 @@ function renderInlineDrawer(
     },
   });
 
-  const errorTextSpan = el(
-    "span",
-    null,
-    ui.inlineError ?? "",
-  );
+  const errorTextSpan = el("span", null, ui.inlineError ?? "");
   const cooldownSpan = el(
     "span",
     {
@@ -177,6 +236,153 @@ function renderInlineDrawer(
     cooldownSpan,
   );
 
+  const cancelBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-sm",
+      disabled: ui.busy,
+    },
+    "Cancel",
+  );
+
+  if (useTap && activeSlot) {
+    let slotSelectorEl: HTMLElement | null = null;
+    if (availableTapSlots.length >= 2) {
+      const slotSelectId = `slot-${mode}-${safeId}`;
+      const slotSelect = el(
+        "select",
+        {
+          id: slotSelectId,
+          name: `${mode}_slot_id`,
+          className: "km-select",
+          disabled: ui.busy,
+        },
+        ...availableTapSlots.map((slot) =>
+          el(
+            "option",
+            {
+              value: slot.slot_id,
+              selected: slot.slot_id === activeSlot.slot_id,
+            },
+            slot.label || slot.slot_id,
+          ),
+        ),
+      );
+      slotSelect.value = activeSlot.slot_id;
+      slotSelect.addEventListener("change", () => {
+        callbacks.onSlotSelectionChanged(svc.service, slotSelect.value);
+      });
+      slotSelectorEl = el(
+        "div",
+        { className: "km-field" },
+        el("label", { className: "km-label", htmlFor: slotSelectId }, "Unlock method"),
+        slotSelect,
+      );
+    }
+
+    const tapSubmitBtn = el(
+      "button",
+      {
+        type: "submit",
+        className: "btn btn-sm btn-primary",
+        disabled: ui.busy || cooldownSec > 0,
+        autofocus: true,
+        dataset: { drawerSubmit: svc.service },
+      },
+      ui.busy
+        ? "Waiting for tap..."
+        : formatTapUnlockCta(activeSlot, mode),
+    );
+
+    const switchToPasswordBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-sm btn-ghost",
+        disabled: ui.busy,
+      },
+      "Use Master Password",
+    );
+    switchToPasswordBtn.addEventListener("click", () => {
+      callbacks.onAuthModeChanged(svc.service, "password");
+    });
+
+    cancelBtn.addEventListener("click", () => {
+      callbacks.onToggleDrawer(svc.service, null);
+    });
+
+    const form = el(
+      "form",
+      {
+        className: "vault-drawer",
+        noValidate: true,
+        dataset: { drawerKind: mode, authMode: "tap" },
+      },
+      el(
+        "h3",
+        { className: "vault-drawer-title" },
+        mode === "extend" ? `Extend ${svc.service} TTL` : `Unlock ${svc.service}`,
+      ),
+      errorBanner,
+      slotSelectorEl,
+      ttlPicker.container,
+      el(
+        "div",
+        { className: "vault-drawer-actions" },
+        tapSubmitBtn,
+        switchToPasswordBtn,
+        cancelBtn,
+      ),
+    );
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const sel = ttlPicker.getSelection();
+      const ttlRes = resolveEffectiveTtl(sel.ttlPreset, sel.customTtl);
+      if (!ttlRes.valid) {
+        ttlPicker.setInvalid(ttlRes.error);
+        (sel.ttlPreset === "custom"
+          ? ttlPicker.customInput
+          : ttlPicker.select
+        ).focus();
+        return;
+      }
+      await callbacks.onSubmitTapUnlock(
+        svc.service,
+        ttlRes.ttl,
+        activeSlot.slot_id,
+        mode,
+      );
+    });
+
+    return form;
+  }
+
+  const isV2MasterPw =
+    vaultSecurity?.vault_version === "v2" &&
+    svc.vault_format !== "v1" &&
+    !(svc.type === "ssh" && !svc.ssh_managed_in_vault);
+  const pwLabel = isV2MasterPw
+    ? "Master Password"
+    : svc.type === "ssh"
+      ? "SSH Passphrase"
+      : "Vault Password";
+
+  const pwField = createPasswordInput({
+    id: `pw-${mode}-${safeId}`,
+    name: `${mode}_password`,
+    label: pwLabel,
+    autocomplete: "current-password",
+    required: true,
+    autofocus: true,
+    placeholder: isV2MasterPw
+      ? "Enter Vault v2 Master Password"
+      : svc.type === "ssh"
+        ? "Enter SSH key passphrase"
+        : "Enter vault password",
+  });
+
   const submitBtn = el(
     "button",
     {
@@ -194,15 +400,23 @@ function renderInlineDrawer(
         : "Unlock",
   );
 
-  const cancelBtn = el(
-    "button",
-    {
-      type: "button",
-      className: "btn btn-sm",
-      disabled: ui.busy,
-    },
-    "Cancel",
-  );
+  let switchToTapBtn: HTMLElement | null = null;
+  if (tapEligible && activeSlot) {
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-sm btn-ghost",
+        disabled: ui.busy,
+      },
+      "Use Tap Unlock",
+    );
+    btn.addEventListener("click", () => {
+      pwField.clear();
+      callbacks.onAuthModeChanged(svc.service, "tap");
+    });
+    switchToTapBtn = btn;
+  }
 
   cancelBtn.addEventListener("click", () => {
     pwField.clear();
@@ -214,7 +428,7 @@ function renderInlineDrawer(
     {
       className: "vault-drawer",
       noValidate: true,
-      dataset: { drawerKind: mode },
+      dataset: { drawerKind: mode, authMode: "password" },
     },
     el(
       "h3",
@@ -226,7 +440,13 @@ function renderInlineDrawer(
     errorBanner,
     pwField.container,
     ttlPicker.container,
-    el("div", { className: "vault-drawer-actions" }, submitBtn, cancelBtn),
+    el(
+      "div",
+      { className: "vault-drawer-actions" },
+      submitBtn,
+      switchToTapBtn,
+      cancelBtn,
+    ),
   );
 
   form.addEventListener("submit", async (event) => {
@@ -258,6 +478,7 @@ function renderInlineDrawer(
 function buildServiceCard(
   svc: ServiceSummary,
   ui: ServiceCardUiState,
+  vaultSecurity: VaultSecuritySummary | null,
   isFocused: boolean,
   caps: VaultCapabilities,
   callbacks: ServiceCardsCallbacks,
@@ -284,6 +505,7 @@ function buildServiceCard(
     ? el("p", { className: "vault-card-desc" }, svc.description)
     : null;
 
+  const policyBadgesEl = renderPolicyBadges(svc);
   const metaEl = renderMetadataList(svc);
 
   let statusSection: HTMLElement | null = null;
@@ -441,6 +663,25 @@ function buildServiceCard(
     actionButtons.push(copyCliBtn);
   }
 
+  if (
+    svc.vault_format === "v1" &&
+    vaultSecurity?.vault_version === "v2"
+  ) {
+    const migrateBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-sm",
+        disabled: ui.busy,
+      },
+      "Migrate to v2",
+    );
+    migrateBtn.addEventListener("click", () => {
+      callbacks.onOpenMigrateDialog();
+    });
+    actionButtons.push(migrateBtn);
+  }
+
   const deleteBtn = el(
     "button",
     {
@@ -472,9 +713,23 @@ function buildServiceCard(
   // Drawer when expanded
   let drawerEl: HTMLElement | null = null;
   if (ui.openDrawer === "unlock" && svc.status === "locked") {
-    drawerEl = renderInlineDrawer(svc, ui, "unlock", callbacks, nowMs);
+    drawerEl = renderInlineDrawer(
+      svc,
+      ui,
+      vaultSecurity,
+      "unlock",
+      callbacks,
+      nowMs,
+    );
   } else if (ui.openDrawer === "extend" && svc.status === "unlocked") {
-    drawerEl = renderInlineDrawer(svc, ui, "extend", callbacks, nowMs);
+    drawerEl = renderInlineDrawer(
+      svc,
+      ui,
+      vaultSecurity,
+      "extend",
+      callbacks,
+      nowMs,
+    );
   }
 
   // Capability-gated aux_pane actions
@@ -513,11 +768,19 @@ function buildServiceCard(
       dataset: {
         service: svc.service,
         focused: isFocused ? "true" : "false",
-        cardSignature: buildCardSignature(svc, ui, isFocused, caps, nowMs),
+        cardSignature: buildCardSignature(
+          svc,
+          ui,
+          vaultSecurity,
+          isFocused,
+          caps,
+          nowMs,
+        ),
       },
     },
     header,
     descEl,
+    policyBadgesEl,
     metaEl,
     statusSection,
     actionsRow,
@@ -607,11 +870,19 @@ export function renderServiceCardsGrid(
       const existing = existingByName.get(svc.service);
       if (!ui || !existing) continue;
       const isFocused = state.focusService === svc.service;
-      const nextSig = buildCardSignature(svc, ui, isFocused, caps, nowMs);
+      const nextSig = buildCardSignature(
+        svc,
+        ui,
+        state.vaultSecurity,
+        isFocused,
+        caps,
+        nowMs,
+      );
       if (existing.dataset.cardSignature !== nextSig) {
         const nextCard = buildServiceCard(
           svc,
           ui,
+          state.vaultSecurity,
           isFocused,
           caps,
           callbacks,
@@ -637,11 +908,28 @@ export function renderServiceCardsGrid(
     if (!ui) continue;
     const isFocused = state.focusService === svc.service;
     const existing = existingByName.get(svc.service);
-    const nextSig = buildCardSignature(svc, ui, isFocused, caps, nowMs);
+    const nextSig = buildCardSignature(
+      svc,
+      ui,
+      state.vaultSecurity,
+      isFocused,
+      caps,
+      nowMs,
+    );
     if (existing && existing.dataset.cardSignature === nextSig) {
       nodes.push(existing);
     } else {
-      nodes.push(buildServiceCard(svc, ui, isFocused, caps, callbacks, nowMs));
+      nodes.push(
+        buildServiceCard(
+          svc,
+          ui,
+          state.vaultSecurity,
+          isFocused,
+          caps,
+          callbacks,
+          nowMs,
+        ),
+      );
     }
   }
 

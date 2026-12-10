@@ -49,9 +49,9 @@ work_orders:
   slug: wo3-vault-console-v2-and-bundles
   title: Upgrade Vault Console to v2 Setup/Migration Wizard, Slot Manager & Bundles
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 8c8ddfc8144ebbb05802d67b0be20a2d90fde2d8
 - id: WO-08.4
   slug: wo4-cli-v2-plugin-and-docs
   title: Upgrade CLI to Vault v2, Cross-Platform Plugin Launcher, Rules, Skill & Docs

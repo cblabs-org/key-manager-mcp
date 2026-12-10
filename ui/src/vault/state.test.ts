@@ -4,8 +4,10 @@ import type {
   KmAppStatePayload,
   OpenVaultPayload,
   ServiceSummary,
+  VaultSecuritySummary,
 } from "../shared/types";
 import {
+  applyCardUnlockFailure,
   buildCliUnlockCommand,
   buildNotifyAgentMessage,
   buildPinContextText,
@@ -14,13 +16,18 @@ import {
   filterAuditEvents,
   filterServices,
   getCooldownRemainingSeconds,
+  isServiceTapEligible,
   matchesServiceFilter,
   mergeVaultPayload,
+  parseAllowedCommandsInput,
   resolveEffectiveTtl,
   resolveFilterInitialization,
   resolveInitialTtlSelection,
   validateAddServiceForm,
+  validateChangeMasterPasswordForm,
   validateImportSecretForm,
+  validateVaultInitForm,
+  validateVaultMigrateForm,
   type AddServiceFormValues,
 } from "./state";
 
@@ -626,5 +633,380 @@ describe("Audit Log filtering and non-secret summary builders", () => {
     expect(buildCliUnlockCommand(notImported, "8h")).toBe(
       "key-manager unlock stripe 8h",
     );
+  });
+});
+
+function makeV2Security(
+  overrides: Partial<VaultSecuritySummary> = {},
+): VaultSecuritySummary {
+  return {
+    vault_version: "v2",
+    vault_id: "vault-123",
+    legacy_v1_services: [],
+    session_mode: "keychain_plus_tap",
+    session_unsealed: true,
+    session_expires_at: null,
+    auto_lock_on_system_sleep: true,
+    default_tap_slot_id: "touchid-1",
+    providers: [
+      {
+        slot_type: "macos_touchid",
+        available: true,
+        label: "macOS Touch ID",
+        enforces_user_presence: true,
+        detail: "",
+      },
+      {
+        slot_type: "fido2_hmac",
+        available: true,
+        label: "FIDO2 Security Key",
+        enforces_user_presence: true,
+        detail: "",
+      },
+    ],
+    slots: [
+      {
+        slot_id: "pw-1",
+        slot_type: "password",
+        label: "Master Password",
+        created_at: "2026-12-01T00:00:00Z",
+      },
+      {
+        slot_id: "touchid-1",
+        slot_type: "macos_touchid",
+        label: "MacBook Touch ID",
+        created_at: "2026-12-01T00:05:00Z",
+      },
+      {
+        slot_id: "fido2-1",
+        slot_type: "fido2_hmac",
+        label: "Titan USB-C Primary",
+        created_at: "2026-12-02T00:00:00Z",
+      },
+    ],
+    ...overrides,
+  };
+}
+
+describe("Vault v2 validators, policy parsing, and state merging", () => {
+  it("parses comma- and newline-delimited allowed commands with deduplication", () => {
+    expect(parseAllowedCommandsInput("")).toEqual([]);
+    expect(parseAllowedCommandsInput(" , \n  ")).toEqual([]);
+    expect(
+      parseAllowedCommandsInput("curl, gh\npython3, curl\r\n/usr/bin/jq , gh"),
+    ).toEqual(["curl", "gh", "python3", "/usr/bin/jq"]);
+  });
+
+  it("validates Vault v2 initialization form", () => {
+    const empty = validateVaultInitForm({
+      masterPassword: "",
+      confirmMasterPassword: "",
+      sessionMode: "keychain_plus_tap",
+    });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) {
+      expect(empty.fieldErrors.masterPassword).toBeDefined();
+      expect(empty.fieldErrors.confirmMasterPassword).toBeDefined();
+    }
+
+    const mismatch = validateVaultInitForm({
+      masterPassword: "secret-master-pw",
+      confirmMasterPassword: "different-pw",
+      sessionMode: "keychain_plus_tap",
+    });
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) {
+      expect(mismatch.fieldErrors.confirmMasterPassword).toBeDefined();
+    }
+
+    const valid = validateVaultInitForm({
+      masterPassword: "secret-master-pw",
+      confirmMasterPassword: "secret-master-pw",
+      sessionMode: "password_session_plus_tap",
+      enrollSlotType: "fido2_hmac",
+      slotLabel: "  Titan USB-C Primary  ",
+    });
+    expect(valid).toEqual({
+      ok: true,
+      payload: {
+        master_password: "secret-master-pw",
+        session_mode: "password_session_plus_tap",
+        enroll_slot_type: "fido2_hmac",
+        slot_label: "Titan USB-C Primary",
+      },
+    });
+  });
+
+  it("validates Legacy v1 migration form for both v1_legacy and already-v2 vaults", () => {
+    const missingLegacyPw = validateVaultMigrateForm({
+      masterPassword: "new-master-pw",
+      confirmMasterPassword: "new-master-pw",
+      vaultVersion: "v1_legacy",
+      defaultV1Password: "",
+      perServicePasswords: { openai: "v1-openai-pw" },
+      legacyV1Services: ["openai", "github"],
+    });
+    expect(missingLegacyPw.ok).toBe(false);
+    if (!missingLegacyPw.ok) {
+      expect(missingLegacyPw.fieldErrors.defaultV1Password).toContain("github");
+    }
+
+    const validPerServiceOnly = validateVaultMigrateForm({
+      masterPassword: "new-master-pw",
+      confirmMasterPassword: "new-master-pw",
+      vaultVersion: "v1_legacy",
+      defaultV1Password: "",
+      perServicePasswords: { openai: "pw1", github: "pw2" },
+      legacyV1Services: ["openai", "github"],
+      enrollSlotType: "macos_touchid",
+      slotLabel: "MacBook Touch ID",
+      sessionMode: "keychain_plus_tap",
+    });
+    expect(validPerServiceOnly).toEqual({
+      ok: true,
+      payload: {
+        master_password: "new-master-pw",
+        per_service_passwords: { openai: "pw1", github: "pw2" },
+        session_mode: "keychain_plus_tap",
+        enroll_slot_type: "macos_touchid",
+        slot_label: "MacBook Touch ID",
+      },
+    });
+
+    // When already on v2, confirmation password is not required
+    const validAlreadyV2 = validateVaultMigrateForm({
+      masterPassword: "existing-master-pw",
+      vaultVersion: "v2",
+      defaultV1Password: "shared-v1-pw",
+      legacyV1Services: ["stripe"],
+    });
+    expect(validAlreadyV2).toEqual({
+      ok: true,
+      payload: {
+        master_password: "existing-master-pw",
+        default_v1_password: "shared-v1-pw",
+      },
+    });
+  });
+
+  it("validates Change Master Password form", () => {
+    const identical = validateChangeMasterPasswordForm({
+      currentPassword: "same-password",
+      newPassword: "same-password",
+      confirmNewPassword: "same-password",
+    });
+    expect(identical.ok).toBe(false);
+    if (!identical.ok) {
+      expect(identical.fieldErrors.newPassword).toBeDefined();
+    }
+
+    const mismatch = validateChangeMasterPasswordForm({
+      currentPassword: "old-password",
+      newPassword: "new-password",
+      confirmNewPassword: "other-password",
+    });
+    expect(mismatch.ok).toBe(false);
+    if (!mismatch.ok) {
+      expect(mismatch.fieldErrors.confirmNewPassword).toBeDefined();
+    }
+
+    const valid = validateChangeMasterPasswordForm({
+      currentPassword: "old-password",
+      newPassword: "new-password",
+      confirmNewPassword: "new-password",
+    });
+    expect(valid).toEqual({
+      ok: true,
+      payload: {
+        current_password: "old-password",
+        new_password: "new-password",
+      },
+    });
+  });
+
+  it("supports Vault v2 passwordless Add Service, policy fields, and vault-managed SSH", () => {
+    const v2TapSecret = validateAddServiceForm(
+      makeBaseAddForm({
+        secretValue: "sk-v2-token",
+        vaultPassword: "",
+        unlockImmediately: true,
+        lockOnSleep: true,
+        confirmEachUse: true,
+        allowedCommandsRaw: "curl, gh\ncurl",
+      }),
+      { isV2: true, authMode: "tap", slotId: "touchid-1" },
+    );
+    expect(v2TapSecret.ok).toBe(true);
+    if (v2TapSecret.ok) {
+      expect(v2TapSecret.payload).toMatchObject({
+        service: "openai",
+        secret_value: "sk-v2-token",
+        unlock_immediately: true,
+        auth_method: "tap",
+        slot_id: "touchid-1",
+        lock_on_sleep: true,
+        confirm_each_use: true,
+        allowed_commands: ["curl", "gh"],
+      });
+      expect(v2TapSecret.payload.vault_password).toBeUndefined();
+    }
+
+    const v2VaultSsh = validateAddServiceForm(
+      makeBaseAddForm({
+        service: "prod-ssh",
+        type: "ssh",
+        keyPath: "~/.ssh/id_ed25519",
+        sshHost: "prod-box",
+        sshManagedInVault: true,
+        secretValue: "ssh-passphrase-or-key",
+        vaultPassword: "",
+        unlockImmediately: true,
+      }),
+      { isV2: true, authMode: "tap", slotId: "fido2-1" },
+    );
+    expect(v2VaultSsh.ok).toBe(true);
+    if (v2VaultSsh.ok) {
+      expect(v2VaultSsh.payload).toMatchObject({
+        service: "prod-ssh",
+        type: "ssh",
+        ssh_managed_in_vault: true,
+        secret_value: "ssh-passphrase-or-key",
+        auth_method: "tap",
+        slot_id: "fido2-1",
+        unlock_immediately: true,
+      });
+    }
+  });
+
+  it("supports Vault v2 passwordless Import Secret and password fallback", () => {
+    const tapImport = validateImportSecretForm(
+      {
+        service: "hermes",
+        secretValue: "sk-v2-secret",
+        vaultPassword: "",
+        ttlPreset: "4h",
+        customTtl: "",
+        unlockImmediately: true,
+      },
+      { isV2: true, authMode: "tap", slotId: "fido2-1" },
+    );
+    expect(tapImport).toEqual({
+      ok: true,
+      payload: {
+        service: "hermes",
+        secret_value: "sk-v2-secret",
+        unlock_immediately: true,
+        ttl: "4h",
+        auth_method: "tap",
+        slot_id: "fido2-1",
+      },
+    });
+
+    const pwImportMissing = validateImportSecretForm(
+      {
+        service: "hermes",
+        secretValue: "sk-v2-secret",
+        vaultPassword: "",
+        ttlPreset: "4h",
+        customTtl: "",
+        unlockImmediately: true,
+      },
+      { isV2: true, authMode: "password" },
+    );
+    expect(pwImportMissing.ok).toBe(false);
+    if (!pwImportMissing.ok) {
+      expect(pwImportMissing.fieldErrors.vaultPassword).toContain(
+        "Master Password",
+      );
+    }
+  });
+
+  it("preserves vaultSecurity, authMode, and selectedSlotId across resyncs and falls back on tap failure", () => {
+    const v2Sec = makeV2Security();
+    const v2Secret = makeService({
+      service: "openai",
+      vault_format: "v2",
+      status: "locked",
+    });
+    const v1Secret = makeService({
+      service: "legacy-api",
+      vault_format: "v1",
+      status: "locked",
+    });
+    const extSsh = makeService({
+      service: "prod-ssh",
+      type: "ssh",
+      ssh_managed_in_vault: false,
+      status: "locked",
+    });
+
+    expect(isServiceTapEligible(v2Secret, v2Sec)).toBe(true);
+    expect(isServiceTapEligible(v1Secret, v2Sec)).toBe(false);
+    expect(isServiceTapEligible(extSsh, v2Sec)).toBe(false);
+    expect(
+      isServiceTapEligible(
+        v2Secret,
+        makeV2Security({
+          session_mode: "password_session_plus_tap",
+          session_unsealed: false,
+        }),
+      ),
+    ).toBe(false);
+
+    const hydrated = mergeVaultPayload(createInitialVaultState(), {
+      services: [v2Secret, v1Secret, extSsh],
+      audit_log: [],
+      manifest_path: "/tmp/manifest.yaml",
+      unlocked_count: 0,
+      total_count: 3,
+      vault_security: v2Sec,
+    });
+
+    expect(hydrated.vaultSecurity?.vault_version).toBe("v2");
+    expect(hydrated.cardStates.openai.authMode).toBe("tap");
+    expect(hydrated.cardStates.openai.selectedSlotId).toBe("touchid-1");
+    expect(hydrated.cardStates["legacy-api"].authMode).toBe("password");
+    expect(hydrated.cardStates["prod-ssh"].authMode).toBe("password");
+
+    // User opens drawer, chooses secondary FIDO2 key and custom TTL
+    const withDrawer = {
+      ...hydrated,
+      cardStates: {
+        ...hydrated.cardStates,
+        openai: {
+          ...hydrated.cardStates.openai,
+          openDrawer: "unlock" as const,
+          selectedSlotId: "fido2-1",
+          ttlPreset: "custom",
+          customTtl: "2h",
+        },
+      },
+    };
+
+    // 30s background resync preserves drawer, selectedSlotId, authMode, and TTL
+    const resynced = mergeVaultPayload(withDrawer, {
+      services: [v2Secret, v1Secret, extSsh],
+      audit_log: [],
+      manifest_path: "/tmp/manifest.yaml",
+      unlocked_count: 0,
+      total_count: 3,
+      vault_security: v2Sec,
+    });
+    expect(resynced.cardStates.openai.openDrawer).toBe("unlock");
+    expect(resynced.cardStates.openai.authMode).toBe("tap");
+    expect(resynced.cardStates.openai.selectedSlotId).toBe("fido2-1");
+    expect(resynced.cardStates.openai.ttlPreset).toBe("custom");
+    expect(resynced.cardStates.openai.customTtl).toBe("2h");
+
+    // Tap cancel/failure transitions authMode -> password while preserving TTL
+    const afterTapFail = applyCardUnlockFailure(
+      resynced.cardStates.openai,
+      "Touch ID cancelled by user.",
+      { fromTap: true },
+    );
+    expect(afterTapFail.authMode).toBe("password");
+    expect(afterTapFail.ttlPreset).toBe("custom");
+    expect(afterTapFail.customTtl).toBe("2h");
+    expect(afterTapFail.inlineError).toBe("Touch ID cancelled by user.");
   });
 });

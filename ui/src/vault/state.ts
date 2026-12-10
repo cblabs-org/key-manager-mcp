@@ -5,20 +5,36 @@ import {
   TTL_PRESETS,
 } from "../shared/ttl";
 import {
+  getEnrolledAvailableTapSlots,
   isValidServiceName,
+  resolvePrimaryTapSlot,
   type AddServiceInput,
   type AuditEvent,
+  type ChangeMasterPasswordInput,
   type ImportSecretInput,
+  type KeySlotSummary,
   type KmAppStatePayload,
   type OpenVaultPayload,
   type ServiceSummary,
   type ServiceType,
+  type SessionMode,
+  type TapSlotType,
+  type VaultInitInput,
+  type VaultMigrateInput,
+  type VaultSecuritySummary,
 } from "../shared/types";
 
 export type FilterPill = "all" | "unlocked" | "locked" | "secret" | "ssh" | "oauth";
 export type VaultTab = "vault" | "audit";
 export type DrawerKind = "unlock" | "extend" | null;
 export type BannerTone = "info" | "success" | "warning" | "danger";
+export type CardAuthMode = "tap" | "password";
+
+export interface V2AuthContext {
+  isV2?: boolean;
+  authMode?: CardAuthMode;
+  slotId?: string | null;
+}
 
 export const FILTER_PILLS: ReadonlyArray<{ id: FilterPill; label: string }> = [
   { id: "all", label: "All" },
@@ -35,6 +51,8 @@ export interface ServiceCardUiState {
   openDrawer: DrawerKind;
   ttlPreset: string;
   customTtl: string;
+  authMode: CardAuthMode;
+  selectedSlotId: string | null;
   inlineError: string | null;
   cooldownUntilMs: number | null;
   busy: boolean;
@@ -52,6 +70,8 @@ export interface VaultState {
   manifestPath: string;
   unlockedCount: number;
   totalCount: number;
+  vaultSecurity: VaultSecuritySummary | null;
+  setupBannerDismissed: boolean;
   activeTab: VaultTab;
   activePill: FilterPill;
   searchQuery: string;
@@ -98,12 +118,62 @@ export function resolveEffectiveTtl(
   return { valid: true, ttl: candidate };
 }
 
-export function createCardUiState(svc: ServiceSummary): ServiceCardUiState {
+/**
+ * Determine whether a Vault v2 presence tap slot can currently unlock/encrypt
+ * credentials without requiring a password prompt.
+ */
+export function isVaultTapAvailable(
+  vaultSecurity: VaultSecuritySummary | null | undefined,
+): boolean {
+  if (!vaultSecurity || vaultSecurity.vault_version !== "v2") {
+    return false;
+  }
+  if (
+    vaultSecurity.session_mode === "password_session_plus_tap" &&
+    !vaultSecurity.session_unsealed
+  ) {
+    return false;
+  }
+  return getEnrolledAvailableTapSlots(vaultSecurity).length > 0;
+}
+
+/**
+ * Determine whether a specific service card is eligible for 1-click tap unlock/extend.
+ */
+export function isServiceTapEligible(
+  svc: ServiceSummary,
+  vaultSecurity: VaultSecuritySummary | null | undefined,
+): boolean {
+  if (!isVaultTapAvailable(vaultSecurity)) {
+    return false;
+  }
+  if (svc.type === "oauth") {
+    return false;
+  }
+  if (svc.vault_format === "v1") {
+    return false;
+  }
+  if (svc.type === "ssh" && !svc.ssh_managed_in_vault) {
+    return false;
+  }
+  return true;
+}
+
+export function createCardUiState(
+  svc: ServiceSummary,
+  vaultSecurity: VaultSecuritySummary | null = null,
+): ServiceCardUiState {
   const initialTtl = resolveInitialTtlSelection(svc.default_ttl);
+  const canTap = isServiceTapEligible(svc, vaultSecurity);
+  const primarySlot: KeySlotSummary | null = canTap
+    ? resolvePrimaryTapSlot(vaultSecurity)
+    : null;
   return {
     openDrawer: null,
     ttlPreset: initialTtl.ttlPreset,
     customTtl: initialTtl.customTtl,
+    authMode: canTap ? "tap" : "password",
+    selectedSlotId: primarySlot?.slot_id ?? null,
     inlineError: null,
     cooldownUntilMs: null,
     busy: false,
@@ -118,6 +188,8 @@ export function createInitialVaultState(): VaultState {
     manifestPath: "",
     unlockedCount: 0,
     totalCount: 0,
+    vaultSecurity: null,
+    setupBannerDismissed: false,
     activeTab: "vault",
     activePill: "all",
     searchQuery: "",
@@ -258,30 +330,70 @@ export function mergeVaultPayload(
   payload: KmAppStatePayload | OpenVaultPayload,
   options: { applyOpenParams?: boolean } = {},
 ): VaultState {
+  const nextVaultSecurity = payload.vault_security ?? state.vaultSecurity;
+  const vaultUpgradedOrHydrated =
+    state.vaultSecurity?.vault_version !== nextVaultSecurity?.vault_version ||
+    (state.vaultSecurity !== null &&
+      !isVaultTapAvailable(state.vaultSecurity) &&
+      isVaultTapAvailable(nextVaultSecurity));
+
+  const availableTapSlotIds = new Set(
+    getEnrolledAvailableTapSlots(nextVaultSecurity).map((s) => s.slot_id),
+  );
+  const defaultTapSlotId =
+    resolvePrimaryTapSlot(nextVaultSecurity)?.slot_id ?? null;
+
   const nextCardStates: Record<string, ServiceCardUiState> = {};
   const nextZeroCrossed: Record<string, string> = {};
 
   for (const svc of payload.services) {
     const prev = state.cardStates[svc.service];
+    const canTap = isServiceTapEligible(svc, nextVaultSecurity);
+
     if (!prev) {
-      nextCardStates[svc.service] = createCardUiState(svc);
+      nextCardStates[svc.service] = createCardUiState(svc, nextVaultSecurity);
     } else {
       let openDrawer = prev.openDrawer;
       let inlineError = prev.inlineError;
       let cooldownUntilMs = prev.cooldownUntilMs;
+      let authMode: CardAuthMode = prev.authMode;
+      let selectedSlotId: string | null = prev.selectedSlotId;
+      let statusChanged = false;
 
       if (svc.status === "unlocked" && openDrawer === "unlock") {
         openDrawer = null;
         inlineError = null;
         cooldownUntilMs = null;
+        statusChanged = true;
       } else if (svc.status === "locked" && openDrawer === "extend") {
         openDrawer = null;
         inlineError = null;
+        statusChanged = true;
+      }
+
+      if (!canTap) {
+        authMode = "password";
+        selectedSlotId = null;
+      } else {
+        if (
+          selectedSlotId === null ||
+          !availableTapSlotIds.has(selectedSlotId)
+        ) {
+          selectedSlotId = defaultTapSlotId;
+        }
+        if (
+          (statusChanged || vaultUpgradedOrHydrated) &&
+          openDrawer === null
+        ) {
+          authMode = "tap";
+        }
       }
 
       nextCardStates[svc.service] = {
         ...prev,
         openDrawer,
+        authMode,
+        selectedSlotId,
         inlineError,
         cooldownUntilMs,
       };
@@ -340,6 +452,7 @@ export function mergeVaultPayload(
     manifestPath: payload.manifest_path || state.manifestPath,
     unlockedCount: payload.unlocked_count,
     totalCount: payload.total_count,
+    vaultSecurity: nextVaultSecurity,
     activePill,
     searchQuery,
     focusService,
@@ -348,6 +461,34 @@ export function mergeVaultPayload(
     hasInitialHydration: true,
     cardStates: nextCardStates,
     zeroCrossRefreshed: nextZeroCrossed,
+  };
+}
+
+/**
+ * Apply an unlock/extend error to a card's UI state.
+ * On tap failure/cancellation, transitions `authMode` from `"tap"` to `"password"`
+ * while preserving `ttlPreset` and `customTtl`.
+ */
+export function applyCardUnlockFailure(
+  cardState: ServiceCardUiState,
+  error: string,
+  options: {
+    retryAfterSeconds?: number;
+    fromTap?: boolean;
+    nowMs?: number;
+  } = {},
+): ServiceCardUiState {
+  const nowMs = options.nowMs ?? Date.now();
+  const retryAfter =
+    options.retryAfterSeconds !== undefined && options.retryAfterSeconds > 0
+      ? nowMs + options.retryAfterSeconds * 1000
+      : null;
+  return {
+    ...cardState,
+    busy: false,
+    authMode: options.fromTap ? "password" : cardState.authMode,
+    inlineError: error,
+    cooldownUntilMs: retryAfter,
   };
 }
 
@@ -381,11 +522,234 @@ export interface AddServiceFormValues {
   secretValue: string;
   vaultPassword: string;
   unlockImmediately: boolean;
+  lockOnSleep?: boolean;
+  confirmEachUse?: boolean;
+  allowedCommandsRaw?: string;
+  sshManagedInVault?: boolean;
 }
 
 export type FormValidationResult<T> =
   | { ok: true; payload: T }
   | { ok: false; fieldErrors: Record<string, string>; summary: string };
+
+/**
+ * Split comma- or newline-delimited executable names/paths, trim whitespace,
+ * and deduplicate non-empty entries while preserving order.
+ */
+export function parseAllowedCommandsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of raw.split(/[,\r\n]+/)) {
+    const trimmed = part.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
+export interface VaultInitFormValues {
+  masterPassword: string;
+  confirmMasterPassword: string;
+  sessionMode: SessionMode;
+  enrollSlotType?: TapSlotType | "" | null;
+  slotLabel?: string;
+  autoLockOnSystemSleep?: boolean;
+}
+
+export function validateVaultInitForm(
+  values: VaultInitFormValues,
+): FormValidationResult<VaultInitInput> {
+  const fieldErrors: Record<string, string> = {};
+
+  if (!values.masterPassword) {
+    fieldErrors.masterPassword = "Master Password is required.";
+  }
+  if (!values.confirmMasterPassword) {
+    fieldErrors.confirmMasterPassword = "Please confirm your Master Password.";
+  } else if (
+    values.masterPassword &&
+    values.masterPassword !== values.confirmMasterPassword
+  ) {
+    fieldErrors.confirmMasterPassword = "Master Passwords do not match.";
+  }
+
+  if (
+    values.sessionMode !== "keychain_plus_tap" &&
+    values.sessionMode !== "password_session_plus_tap"
+  ) {
+    fieldErrors.sessionMode = "Select a valid session unlock mode.";
+  }
+
+  const errorKeys = Object.keys(fieldErrors);
+  if (errorKeys.length > 0) {
+    return {
+      ok: false,
+      fieldErrors,
+      summary: fieldErrors[errorKeys[0]],
+    };
+  }
+
+  const payload: VaultInitInput = {
+    master_password: values.masterPassword,
+    session_mode: values.sessionMode,
+  };
+
+  if (values.enrollSlotType) {
+    payload.enroll_slot_type = values.enrollSlotType;
+    const trimmedLabel = (values.slotLabel ?? "").trim();
+    if (trimmedLabel) {
+      payload.slot_label = trimmedLabel;
+    }
+  }
+  if (values.autoLockOnSystemSleep !== undefined) {
+    payload.auto_lock_on_system_sleep = values.autoLockOnSystemSleep;
+  }
+
+  return { ok: true, payload };
+}
+
+export interface VaultMigrateFormValues {
+  masterPassword: string;
+  confirmMasterPassword?: string;
+  vaultVersion?: VaultSecuritySummary["vault_version"];
+  defaultV1Password: string;
+  perServicePasswords?: Record<string, string>;
+  legacyV1Services?: readonly string[];
+  enrollSlotType?: TapSlotType | "" | null;
+  slotLabel?: string;
+  sessionMode?: SessionMode;
+}
+
+export function validateVaultMigrateForm(
+  values: VaultMigrateFormValues,
+): FormValidationResult<VaultMigrateInput> {
+  const fieldErrors: Record<string, string> = {};
+  const isAlreadyV2 = values.vaultVersion === "v2";
+
+  if (!values.masterPassword) {
+    fieldErrors.masterPassword = "Master Password is required.";
+  }
+  if (!isAlreadyV2) {
+    if (!values.confirmMasterPassword) {
+      fieldErrors.confirmMasterPassword =
+        "Please confirm your new Master Password.";
+    } else if (
+      values.masterPassword &&
+      values.masterPassword !== values.confirmMasterPassword
+    ) {
+      fieldErrors.confirmMasterPassword = "Master Passwords do not match.";
+    }
+  }
+
+  const cleanedOverrides: Record<string, string> = {};
+  if (values.perServicePasswords) {
+    for (const [svc, pw] of Object.entries(values.perServicePasswords)) {
+      if (pw && pw.length > 0) {
+        cleanedOverrides[svc] = pw;
+      }
+    }
+  }
+
+  const hasShared = values.defaultV1Password.length > 0;
+  const legacyList = values.legacyV1Services ?? [];
+  if (legacyList.length > 0) {
+    if (!hasShared) {
+      const missing = legacyList.filter((svc) => !cleanedOverrides[svc]);
+      if (missing.length > 0) {
+        fieldErrors.defaultV1Password =
+          missing.length === legacyList.length
+            ? "Enter a shared legacy v1 password or per-service passwords."
+            : `Provide a shared v1 password or overrides for: ${missing.join(", ")}.`;
+      }
+    }
+  } else if (!hasShared && Object.keys(cleanedOverrides).length === 0) {
+    fieldErrors.defaultV1Password =
+      "Enter a shared legacy v1 password or at least one per-service password.";
+  }
+
+  const errorKeys = Object.keys(fieldErrors);
+  if (errorKeys.length > 0) {
+    return {
+      ok: false,
+      fieldErrors,
+      summary: fieldErrors[errorKeys[0]],
+    };
+  }
+
+  const payload: VaultMigrateInput = {
+    master_password: values.masterPassword,
+  };
+  if (hasShared) {
+    payload.default_v1_password = values.defaultV1Password;
+  }
+  if (Object.keys(cleanedOverrides).length > 0) {
+    payload.per_service_passwords = cleanedOverrides;
+  }
+  if (!isAlreadyV2 && values.sessionMode) {
+    payload.session_mode = values.sessionMode;
+  }
+  if (values.enrollSlotType) {
+    payload.enroll_slot_type = values.enrollSlotType;
+    const trimmedLabel = (values.slotLabel ?? "").trim();
+    if (trimmedLabel) {
+      payload.slot_label = trimmedLabel;
+    }
+  }
+
+  return { ok: true, payload };
+}
+
+export interface ChangeMasterPasswordFormValues {
+  currentPassword: string;
+  newPassword: string;
+  confirmNewPassword: string;
+}
+
+export function validateChangeMasterPasswordForm(
+  values: ChangeMasterPasswordFormValues,
+): FormValidationResult<ChangeMasterPasswordInput> {
+  const fieldErrors: Record<string, string> = {};
+
+  if (!values.currentPassword) {
+    fieldErrors.currentPassword = "Current Master Password is required.";
+  }
+  if (!values.newPassword) {
+    fieldErrors.newPassword = "New Master Password is required.";
+  } else if (
+    values.currentPassword &&
+    values.newPassword === values.currentPassword
+  ) {
+    fieldErrors.newPassword =
+      "New Master Password must differ from the current Master Password.";
+  }
+  if (!values.confirmNewPassword) {
+    fieldErrors.confirmNewPassword = "Please confirm the new Master Password.";
+  } else if (
+    values.newPassword &&
+    values.newPassword !== values.confirmNewPassword
+  ) {
+    fieldErrors.confirmNewPassword = "New Master Passwords do not match.";
+  }
+
+  const errorKeys = Object.keys(fieldErrors);
+  if (errorKeys.length > 0) {
+    return {
+      ok: false,
+      fieldErrors,
+      summary: fieldErrors[errorKeys[0]],
+    };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      current_password: values.currentPassword,
+      new_password: values.newPassword,
+    },
+  };
+}
 
 function isValidHttpBaseUrl(rawUrl: string): boolean {
   try {
@@ -404,9 +768,12 @@ function isValidHttpBaseUrl(rawUrl: string): boolean {
 
 export function validateAddServiceForm(
   values: AddServiceFormValues,
+  v2Context?: V2AuthContext,
 ): FormValidationResult<AddServiceInput> {
   const fieldErrors: Record<string, string> = {};
   const service = values.service.trim();
+  const isV2 = Boolean(v2Context?.isV2);
+  const useV2Tap = isV2 && v2Context?.authMode === "tap";
 
   if (!service) {
     fieldErrors.service = "Service name is required.";
@@ -426,22 +793,30 @@ export function validateAddServiceForm(
       "Base URL must be a valid http:// or https:// URL without embedded credentials.";
   }
 
-  if (values.type === "secret") {
+  const supportsInlineSecret =
+    values.type === "secret" ||
+    (values.type === "ssh" && Boolean(values.sshManagedInVault));
+
+  if (supportsInlineSecret) {
     const hasSecret = values.secretValue.length > 0;
     const hasPassword = values.vaultPassword.length > 0;
+    const pwName = isV2 ? "Master Password" : "Vault password";
 
-    if (values.unlockImmediately && (!hasSecret || !hasPassword)) {
+    if (useV2Tap) {
+      if (values.unlockImmediately && !hasSecret) {
+        fieldErrors.secretValue =
+          "Secret value is required when Unlock immediately is checked.";
+      }
+    } else if (values.unlockImmediately && (!hasSecret || !hasPassword)) {
       if (!hasSecret) {
         fieldErrors.secretValue =
           "Secret value is required when Unlock immediately is checked.";
       }
       if (!hasPassword) {
-        fieldErrors.vaultPassword =
-          "Vault password is required when Unlock immediately is checked.";
+        fieldErrors.vaultPassword = `${pwName} is required when Unlock immediately is checked.`;
       }
     } else if (hasSecret && !hasPassword) {
-      fieldErrors.vaultPassword =
-        "Vault password is required to encrypt the secret value.";
+      fieldErrors.vaultPassword = `${pwName} is required to encrypt the secret value.`;
     } else if (hasPassword && !hasSecret) {
       fieldErrors.secretValue =
         "Secret value is required when providing a vault password.";
@@ -474,14 +849,55 @@ export function validateAddServiceForm(
     }
     if (values.secretValue.length > 0) {
       payload.secret_value = values.secretValue;
-      payload.vault_password = values.vaultPassword;
       payload.unlock_immediately = values.unlockImmediately;
+      if (useV2Tap) {
+        payload.auth_method = "tap";
+        if (v2Context?.slotId) {
+          payload.slot_id = v2Context.slotId;
+        }
+      } else {
+        payload.vault_password = values.vaultPassword;
+        if (isV2) {
+          payload.auth_method = "password";
+        }
+      }
+    }
+    if (values.allowedCommandsRaw !== undefined) {
+      const parsedCommands = parseAllowedCommandsInput(values.allowedCommandsRaw);
+      if (parsedCommands.length > 0) {
+        payload.allowed_commands = parsedCommands;
+      }
     }
   } else if (values.type === "ssh") {
     payload.key_path = values.keyPath.trim();
     payload.ssh_host = values.sshHost.trim();
+    if (values.sshManagedInVault !== undefined) {
+      payload.ssh_managed_in_vault = values.sshManagedInVault;
+    }
+    if (values.sshManagedInVault && values.secretValue.length > 0) {
+      payload.secret_value = values.secretValue;
+      payload.unlock_immediately = values.unlockImmediately;
+      if (useV2Tap) {
+        payload.auth_method = "tap";
+        if (v2Context?.slotId) {
+          payload.slot_id = v2Context.slotId;
+        }
+      } else {
+        payload.vault_password = values.vaultPassword;
+        if (isV2) {
+          payload.auth_method = "password";
+        }
+      }
+    }
   } else if (values.type === "oauth") {
     payload.unlock_command = values.unlockCommand.trim();
+  }
+
+  if (values.lockOnSleep !== undefined) {
+    payload.lock_on_sleep = values.lockOnSleep;
+  }
+  if (values.confirmEachUse !== undefined) {
+    payload.confirm_each_use = values.confirmEachUse;
   }
 
   return { ok: true, payload };
@@ -498,14 +914,19 @@ export interface ImportSecretFormValues {
 
 export function validateImportSecretForm(
   values: ImportSecretFormValues,
+  v2Context?: V2AuthContext,
 ): FormValidationResult<ImportSecretInput> {
   const fieldErrors: Record<string, string> = {};
+  const isV2 = Boolean(v2Context?.isV2);
+  const useV2Tap = isV2 && v2Context?.authMode === "tap";
 
   if (values.secretValue.length === 0) {
     fieldErrors.secretValue = "Secret value is required.";
   }
-  if (values.vaultPassword.length === 0) {
-    fieldErrors.vaultPassword = "Vault password is required.";
+  if (!useV2Tap && values.vaultPassword.length === 0) {
+    fieldErrors.vaultPassword = isV2
+      ? "Master Password is required."
+      : "Vault password is required.";
   }
 
   const ttlResult = resolveEffectiveTtl(values.ttlPreset, values.customTtl);
@@ -522,15 +943,28 @@ export function validateImportSecretForm(
     };
   }
 
+  const payload: ImportSecretInput = {
+    service: values.service,
+    secret_value: values.secretValue,
+    unlock_immediately: values.unlockImmediately,
+    ttl: ttlResult.valid ? ttlResult.ttl : "4h",
+  };
+
+  if (useV2Tap) {
+    payload.auth_method = "tap";
+    if (v2Context?.slotId) {
+      payload.slot_id = v2Context.slotId;
+    }
+  } else {
+    payload.vault_password = values.vaultPassword;
+    if (isV2) {
+      payload.auth_method = "password";
+    }
+  }
+
   return {
     ok: true,
-    payload: {
-      service: values.service,
-      secret_value: values.secretValue,
-      vault_password: values.vaultPassword,
-      unlock_immediately: values.unlockImmediately,
-      ttl: ttlResult.valid ? ttlResult.ttl : "4h",
-    },
+    payload,
   };
 }
 
