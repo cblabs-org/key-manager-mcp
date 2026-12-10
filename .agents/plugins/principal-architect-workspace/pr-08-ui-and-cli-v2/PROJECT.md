@@ -35,9 +35,9 @@ work_orders:
   slug: wo1-ui-v2-schemas-and-app-client
   title: Extend MCP App Shared Zod Schemas, Vault v2 Types, and App Client Methods
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 2ce1afdb6ccaebd7473376afa31a4e517048b621
 - id: WO-08.2
   slug: wo2-unlock-card-v2-tap-and-fallback
   title: Upgrade Inline Unlock Card to Vault v2 Tap-to-Unlock, TTL Picker, and Fallback
