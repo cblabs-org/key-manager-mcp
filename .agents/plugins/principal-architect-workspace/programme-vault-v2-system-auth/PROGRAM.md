@@ -3,7 +3,7 @@ schema_version: 1
 programme_id: prog-vault-v2-system-auth
 title: Vault v2 Envelope Encryption, System Biometric/FIDO2 2FA & Security Hardening
 base_branch: feat/pr-04-fix-mcp-app-structured-output
-status: ACTIVE
+status: COMPLETED
 prs:
 - id: PR-05
   slug: pr-05-vault-v2-core-and-hardening
