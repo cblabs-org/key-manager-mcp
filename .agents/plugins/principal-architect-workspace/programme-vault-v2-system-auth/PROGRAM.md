@@ -76,7 +76,7 @@ prs:
   - mcp-app-development
   - modern-web-guidance
   - plugin
-  status: APPROVED
+  status: GRADUATED
   github_pr: null
 ---
 

@@ -27,7 +27,7 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: bcb06a789b6ffe218bb1d123baaab27777807423ec369cddd13ae9d660dc5bc9
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-07T13:22:27.271463Z'
 github_pr: 8
 work_orders:
@@ -125,3 +125,18 @@ work_orders:
 | Date | Role | Action | Notes |
 |---|---|---|---|
 | 2026-12-07 | `pa` | Authored `PR-08` Implementation Plan & Work Orders `WO-08.1`–`WO-08.4` | Left `PROJECT.md` `status: PLANNED` and all `WORKORDER.md` specs `status: PENDING` awaiting human plan review prior to execution. |
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-08` / `pr-08-ui-and-cli-v2` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-07
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 2 — `APPROVED` (`428d44d9aa61`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-08.1 | COMPLETED | 3 | `2ce1afdb6cca` |
+| WO-08.2 | COMPLETED | 2 | `dba95f581c5f` |
+| WO-08.3 | COMPLETED | 3 | `8c8ddfc8144e` |
+| WO-08.4 | COMPLETED | 4 | `73403e54a44c` |
+<!-- pa:graduation-summary end -->
