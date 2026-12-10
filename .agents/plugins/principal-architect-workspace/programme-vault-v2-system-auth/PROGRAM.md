@@ -78,6 +78,22 @@ prs:
   - plugin
   status: GRADUATED
   github_pr: null
+- id: PR-09
+  slug: pr-09-one-click-unlock-ux
+  title: One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix)
+  branch: feat/pr-09-one-click-unlock-ux
+  base_branch: feat/pr-08-ui-and-cli-v2
+  depends_on:
+  - PR-08
+  allowed_modules:
+  - ui/**
+  - key_manager/ui_dist/**
+  - tests/test_ui_assets.py
+  required_skills:
+  - mcp-app-development
+  - modern-web-guidance
+  status: PLANNED
+  github_pr: null
 ---
 
 # Vault v2 Envelope Encryption, System Biometric/FIDO2 2FA & Security Hardening
