@@ -22,7 +22,7 @@ charter:
     -v
   charter_locked: true
   charter_hash: c35d096200eac1a14810c340f73742791cf1dff2063fd76fcf5f645803084c0e
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-07T13:22:27.083912Z'
 github_pr: 7
 work_orders:
@@ -98,3 +98,16 @@ work_orders:
 | Date | Role | Action | Notes |
 |---|---|---|---|
 | 2026-12-07 | `pa` | Authored `PR-07` Part II Plan & Work Orders (`WO-07.1`, `WO-07.2`) | Decomposed `PR-07` into 2 sequential single-writer Work Orders (`wo1-fido2-hmac-titan-provider`, `wo2-windows-hello-dpapi-and-registry`); left `status: PLANNED` awaiting human plan sign-off. |
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-07` / `pr-07-fido2-and-windows-hello` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-07
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`7abec01bbf11`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-07.1 | COMPLETED | 3 | `907414a9c5e1` |
+| WO-07.2 | COMPLETED | 3 | `8f98a7abe00e` |
+<!-- pa:graduation-summary end -->

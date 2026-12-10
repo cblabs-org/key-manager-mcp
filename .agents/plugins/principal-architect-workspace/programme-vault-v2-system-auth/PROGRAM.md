@@ -54,7 +54,7 @@ prs:
   - uv.lock
   required_skills:
   - mcp-app-development
-  status: APPROVED
+  status: GRADUATED
   github_pr: null
 - id: PR-08
   slug: pr-08-ui-and-cli-v2
