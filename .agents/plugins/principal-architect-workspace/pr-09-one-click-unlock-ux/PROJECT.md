@@ -21,7 +21,7 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: bb3dec74b3b45c3a8863916f2ac8a8253c3998bc3b222e713c1368b9b81d28a7
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-10T16:55:43.669980Z'
 github_pr: null
 work_orders:
@@ -93,3 +93,15 @@ PR-09 is scoped to a single cohesive Work Order (`WO-09.1`) touching only fronte
 3. Fast-forward `feat/pr-09-one-click-unlock-ux`, open/sync GitHub PR, run Step 6A Cold-Firewall Audit (`Model: "inherit"`), and graduate via `pa pr graduate PR-09`.
 
 ## 4. Outcome & Session Log
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-09` / `pr-09-one-click-unlock-ux` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-10
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`d5af44cc0990`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-09.1 | COMPLETED | 2 | `a953aacbaacd` |
+<!-- pa:graduation-summary end -->

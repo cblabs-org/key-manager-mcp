@@ -92,7 +92,7 @@ prs:
   required_skills:
   - mcp-app-development
   - modern-web-guidance
-  status: PLANNED
+  status: GRADUATED
   github_pr: null
 ---
 
