@@ -21,10 +21,17 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: bb3dec74b3b45c3a8863916f2ac8a8253c3998bc3b222e713c1368b9b81d28a7
-status: PLANNED
-approved_at: null
+status: APPROVED
+approved_at: '2026-12-10T16:55:43.669980Z'
 github_pr: null
-work_orders: []
+work_orders:
+- id: WO-09.1
+  slug: wo1-one-click-least-friction-unlock-ux
+  title: One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix)
+  complexity: architect
+  status: PENDING
+  attempts: 0
+  commit_sha: null
 ---
 
 # PR-09 — One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix)
@@ -73,5 +80,16 @@ Users migrating to Vault v2 and enrolling Touch ID encountered a 3-click unlock 
 - **Subagent Dispatch Workaround:** Dispatch Engineers and the Cold-Firewall Auditor using `TypeName: "self"` with leading newline + canonical spawn headers (`PA_ROLE: engineer` / `PA_ROLE: auditor`, `WO_ID`, `PR_ID: PR-09`, `PROGRAMME_ID: prog-vault-v2-system-auth`).
 
 ## 3. Implementation Plan & Work Order Breakdown
+
+PR-09 is scoped to a single cohesive Work Order (`WO-09.1`) touching only frontend UI sources (`ui/**`), rebuilt single-file MCP App bundles (`key_manager/ui_dist/**`), and UI asset verification tests (`tests/test_ui_assets.py`):
+
+| Work Order | Slug | Complexity | Scope & Key Deliverables |
+|---|---|---|---|
+| `WO-09.1` | `wo1-one-click-least-friction-unlock-ux` | `architect` | Fix `vaultSecurity` pre-overwrite & `mergeVaultPayload` closed-card tap normalization; implement true 1-click `Unlock with Touch ID` / `Extend with Touch ID` + quiet `Try another way` / `Options` & automatic fallback drawer on Vault Console cards; streamline Inline Unlock Card to Google-auth visual hierarchy (`Try another way` + slot-specific `Use Touch ID instead`); add Vitest regression tests; rebuild zero-network `vault.html` and `unlock-card.html` bundles. |
+
+### Execution Order & Verification
+1. Lock `WO-09.1` via `pa pr approve-plan PR-09` and branch `pr-09-one-click-unlock-ux/wo1-one-click-least-friction-unlock-ux`.
+2. Execute `WO-09.1` via Tier 3 Engineer (`Model: "inherit"`), verifying with `cd ui && npm run typecheck && npm test && npm run build && cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v` and stamping receipt via `pa wo verify WO-09.1`.
+3. Fast-forward `feat/pr-09-one-click-unlock-ux`, open/sync GitHub PR, run Step 6A Cold-Firewall Audit (`Model: "inherit"`), and graduate via `pa pr graduate PR-09`.
 
 ## 4. Outcome & Session Log
