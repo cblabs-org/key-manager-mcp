@@ -33,7 +33,7 @@ work_orders:
   complexity: architect
   status: COMPLETED
   attempts: 3
-  commit_sha: ceb6bf28a1a9838b66adc38d284523cda58b7fd6
+  commit_sha: 907414a9c5e106bfcca7c7b9d6737b2783f4ed37
 - id: WO-07.2
   slug: wo2-windows-hello-dpapi-and-registry
   title: Windows Hello WinRT + Win32 DPAPI Unlock Provider & ProviderRegistry Auto-Tap
@@ -41,7 +41,7 @@ work_orders:
   complexity: standard
   status: COMPLETED
   attempts: 3
-  commit_sha: 907414a9c5e106bfcca7c7b9d6737b2783f4ed37
+  commit_sha: 8f98a7abe00e2aa1bdfe5752af76a68515dbd1a2
 ---
 
 # PR-07 — FIDO2 Hardware Key (hmac-secret for Titan/YubiKey) & Windows Hello Unlock Providers
