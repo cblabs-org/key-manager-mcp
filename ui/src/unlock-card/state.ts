@@ -4,15 +4,37 @@ import {
 } from "../shared/app-client";
 import { isValidTtlInput, TTL_PRESETS } from "../shared/ttl";
 import {
+  getEnrolledAvailableTapSlots,
   isValidServiceName,
   RequestUnlockPayloadSchema,
+  resolvePrimaryTapSlot,
   type AddServiceInput,
   type ImportSecretInput,
+  type KeySlotSummary,
   type KmAppStatePayload,
   type RequestUnlockPayload,
   type ServiceSummary,
   type ServiceType,
+  type VaultSecuritySummary,
 } from "../shared/types";
+
+export type UnlockAuthMode = "tap" | "password";
+
+export interface TapEligibility {
+  availableSlots: KeySlotSummary[];
+  isV2: boolean;
+  sessionSealed: boolean;
+  isLegacyV1Entry: boolean;
+  isExternalUnvaultedSsh: boolean;
+  canTap: boolean;
+  fallbackReason: string | null;
+}
+
+export interface V2AuthContext {
+  isV2?: boolean;
+  authMode?: UnlockAuthMode;
+  slotId?: string | null;
+}
 
 export interface UnknownServiceDraft {
   service: string;
@@ -47,6 +69,9 @@ export type UnlockCardState =
   | {
       kind: "locked";
       entry: ServiceSummary;
+      vaultSecurity: VaultSecuritySummary | null;
+      authMode: UnlockAuthMode;
+      selectedSlotId: string | null;
       requestedTtl: string;
       ttlPreset: string;
       customTtl: string;
@@ -58,6 +83,9 @@ export type UnlockCardState =
   | {
       kind: "unlocked";
       entry: ServiceSummary;
+      vaultSecurity: VaultSecuritySummary | null;
+      authMode: UnlockAuthMode;
+      selectedSlotId: string | null;
       alreadyUnlocked: boolean;
       extendOpen: boolean;
       extendTtlPreset: string;
@@ -72,6 +100,9 @@ export type UnlockCardState =
   | {
       kind: "unknown";
       service: string;
+      vaultSecurity: VaultSecuritySummary | null;
+      authMode: UnlockAuthMode;
+      selectedSlotId: string | null;
       requestedTtl: string;
       suggestedEnvVar: string;
       suggestedDescription: string;
@@ -136,16 +167,131 @@ export function resolveEffectiveTtl(
   return { valid: true, ttl: candidate };
 }
 
+/**
+ * Determine whether 1-click biometric / hardware-key tap unlock is eligible
+ * for the given service entry and vault security summary.
+ */
+export function resolveTapEligibility(
+  entry: ServiceSummary | null,
+  vaultSecurity: VaultSecuritySummary | null,
+): TapEligibility {
+  const availableSlots = getEnrolledAvailableTapSlots(vaultSecurity);
+  const isV2 = vaultSecurity?.vault_version === "v2";
+  const sessionSealed = Boolean(
+    isV2 &&
+      vaultSecurity?.session_mode === "password_session_plus_tap" &&
+      !vaultSecurity.session_unsealed,
+  );
+  const isLegacyV1Entry = entry?.vault_format === "v1";
+  const isExternalUnvaultedSsh = Boolean(
+    entry?.type === "ssh" && !entry.ssh_managed_in_vault && !entry.has_vault_file,
+  );
+  const canTap =
+    isV2 &&
+    availableSlots.length > 0 &&
+    !sessionSealed &&
+    !isLegacyV1Entry &&
+    !isExternalUnvaultedSsh;
+
+  let fallbackReason: string | null = null;
+  if (isV2 && !canTap) {
+    if (isExternalUnvaultedSsh) {
+      fallbackReason = "External SSH key — enter its SSH passphrase.";
+    } else if (isLegacyV1Entry) {
+      fallbackReason =
+        "Legacy v1 secret — unlock with its v1 password or migrate in Key Manager Vault.";
+    } else if (sessionSealed) {
+      fallbackReason =
+        "Workday session is sealed — use Master Password below or unseal in Key Manager Vault.";
+    } else if (availableSlots.length === 0) {
+      fallbackReason =
+        "No Touch ID, Windows Hello, or FIDO2 Security Key slot is currently available — enter your Master Password.";
+    }
+  }
+
+  return {
+    availableSlots,
+    isV2,
+    sessionSealed,
+    isLegacyV1Entry,
+    isExternalUnvaultedSsh,
+    canTap,
+    fallbackReason,
+  };
+}
+
+/** Format an in-progress prompt label while waiting for hardware/biometric presence. */
+export function formatTapWaitingLabel(slot: KeySlotSummary | null): string {
+  if (!slot) {
+    return "Waiting for verification...";
+  }
+  if (slot.slot_type === "macos_touchid") {
+    return "Waiting for Touch ID...";
+  }
+  if (slot.slot_type === "fido2_hmac") {
+    return "Touch your security key...";
+  }
+  if (slot.slot_type === "windows_hello") {
+    return "Waiting for Windows Hello...";
+  }
+  return "Waiting for verification...";
+}
+
+function resolveInitialAuthState(
+  entry: ServiceSummary | null,
+  vaultSecurity: VaultSecuritySummary | null,
+  preferredSlotId?: string | null,
+): { authMode: UnlockAuthMode; selectedSlotId: string | null } {
+  const eligibility = resolveTapEligibility(entry, vaultSecurity);
+  if (!eligibility.canTap) {
+    return { authMode: "password", selectedSlotId: null };
+  }
+  const primarySlot = resolvePrimaryTapSlot(vaultSecurity, preferredSlotId);
+  return {
+    authMode: "tap",
+    selectedSlotId: primarySlot?.slot_id ?? null,
+  };
+}
+
+function getStateVaultSecurity(
+  state: UnlockCardState,
+): VaultSecuritySummary | null {
+  if (
+    state.kind === "locked" ||
+    state.kind === "unlocked" ||
+    state.kind === "unknown"
+  ) {
+    return state.vaultSecurity;
+  }
+  return null;
+}
+
+function getStateSelectedSlotId(state: UnlockCardState): string | null {
+  if (
+    state.kind === "locked" ||
+    state.kind === "unlocked" ||
+    state.kind === "unknown"
+  ) {
+    return state.selectedSlotId;
+  }
+  return null;
+}
+
 /** Convert a validated `RequestUnlockPayload` into the initial card state. */
 export function createStateFromPayload(
   payload: RequestUnlockPayload,
 ): UnlockCardState {
   switch (payload.state) {
     case "already_unlocked": {
+      const vaultSecurity = payload.vault_security ?? null;
       const extendSel = resolveTtlSelection(payload.entry.default_ttl, "4h");
+      const auth = resolveInitialAuthState(payload.entry, vaultSecurity);
       return {
         kind: "unlocked",
         entry: payload.entry,
+        vaultSecurity,
+        authMode: auth.authMode,
+        selectedSlotId: auth.selectedSlotId,
         alreadyUnlocked: true,
         extendOpen: false,
         extendTtlPreset: extendSel.ttlPreset,
@@ -160,6 +306,7 @@ export function createStateFromPayload(
     }
 
     case "locked": {
+      const vaultSecurity = payload.vault_security ?? null;
       const ttlSel = resolveTtlSelection(
         payload.requested_ttl,
         payload.entry.default_ttl,
@@ -168,9 +315,13 @@ export function createStateFromPayload(
         (payload.requested_ttl ?? "").trim() ||
         payload.entry.default_ttl ||
         "4h";
+      const auth = resolveInitialAuthState(payload.entry, vaultSecurity);
       return {
         kind: "locked",
         entry: payload.entry,
+        vaultSecurity,
+        authMode: auth.authMode,
+        selectedSlotId: auth.selectedSlotId,
         requestedTtl,
         ttlPreset: ttlSel.ttlPreset,
         customTtl: ttlSel.customTtl,
@@ -182,13 +333,18 @@ export function createStateFromPayload(
     }
 
     case "unknown": {
+      const vaultSecurity = payload.vault_security ?? null;
       const ttlSel = resolveTtlSelection(payload.requested_ttl, "4h");
       const suggestedEnvVar = (payload.suggested_env_var ?? "").trim();
       const suggestedDescription = (payload.suggested_description ?? "").trim();
       const requestedTtl = (payload.requested_ttl ?? "").trim() || "4h";
+      const auth = resolveInitialAuthState(null, vaultSecurity);
       return {
         kind: "unknown",
         service: payload.service,
+        vaultSecurity,
+        authMode: auth.authMode,
+        selectedSlotId: auth.selectedSlotId,
         requestedTtl,
         suggestedEnvVar,
         suggestedDescription,
@@ -258,6 +414,9 @@ export function applyUnlockSuccess(
   state: UnlockCardState,
   entry: ServiceSummary,
 ): UnlockCardState {
+  const vaultSecurity = getStateVaultSecurity(state);
+  const preferredSlotId = getStateSelectedSlotId(state);
+  const auth = resolveInitialAuthState(entry, vaultSecurity, preferredSlotId);
   const fallbackTtl =
     state.kind === "locked"
       ? state.requestedTtl
@@ -271,6 +430,9 @@ export function applyUnlockSuccess(
   return {
     kind: "unlocked",
     entry,
+    vaultSecurity,
+    authMode: auth.authMode,
+    selectedSlotId: auth.selectedSlotId,
     alreadyUnlocked: false,
     extendOpen: false,
     extendTtlPreset: extendSel.ttlPreset,
@@ -287,12 +449,15 @@ export function applyUnlockSuccess(
 /**
  * Record a failed unlock/extend/import attempt.
  * Starts a cooldown timer ONLY when `retryAfterSeconds > 0`.
+ * When `options.fromTap` is true, automatically transitions `authMode` to
+ * `"password"` while preserving the user's chosen TTL selection untouched.
  */
 export function applyUnlockFailure(
   state: UnlockCardState,
   error: string,
   retryAfterSeconds?: number,
   nowMs: number = Date.now(),
+  options?: { fromTap?: boolean; sessionSealed?: boolean },
 ): UnlockCardState {
   const hasCooldown =
     typeof retryAfterSeconds === "number" &&
@@ -302,9 +467,20 @@ export function applyUnlockFailure(
     ? nowMs + Math.ceil(retryAfterSeconds) * 1000
     : null;
 
+  const nextVaultSecurity = (
+    current: VaultSecuritySummary | null,
+  ): VaultSecuritySummary | null => {
+    if (options?.sessionSealed && current) {
+      return { ...current, session_unsealed: false };
+    }
+    return current;
+  };
+
   if (state.kind === "locked") {
     return {
       ...state,
+      vaultSecurity: nextVaultSecurity(state.vaultSecurity),
+      authMode: options?.fromTap ? "password" : state.authMode,
       busy: false,
       inlineError: error,
       statusNotice: null,
@@ -314,6 +490,8 @@ export function applyUnlockFailure(
   if (state.kind === "unlocked") {
     return {
       ...state,
+      vaultSecurity: nextVaultSecurity(state.vaultSecurity),
+      authMode: options?.fromTap ? "password" : state.authMode,
       busy: false,
       inlineError: error,
       statusNotice: null,
@@ -323,6 +501,8 @@ export function applyUnlockFailure(
   if (state.kind === "unknown") {
     return {
       ...state,
+      vaultSecurity: nextVaultSecurity(state.vaultSecurity),
+      authMode: options?.fromTap ? "password" : state.authMode,
       busy: false,
       inlineError: error,
     };
@@ -344,6 +524,11 @@ export function applyServiceCreated(
     return applyUnlockSuccess(state, entry);
   }
 
+  const vaultSecurity = getStateVaultSecurity(state);
+  const preferredSlotId = getStateSelectedSlotId(state);
+  const eligibility = resolveTapEligibility(entry, vaultSecurity);
+  const auth = resolveInitialAuthState(entry, vaultSecurity, preferredSlotId);
+
   const preferredTtl =
     (options.requestedTtl ?? "").trim() ||
     (state.kind === "unknown" ? state.requestedTtl : "") ||
@@ -353,11 +538,17 @@ export function applyServiceCreated(
 
   let statusNotice = `Registered '${entry.service}'.`;
   if (entry.type === "ssh") {
-    statusNotice = `Registered '${entry.service}'. Enter your SSH passphrase to unlock.`;
+    statusNotice = eligibility.canTap
+      ? `Registered '${entry.service}'. Tap to unlock below.`
+      : `Registered '${entry.service}'. Enter your SSH passphrase to unlock.`;
   } else if (entry.type === "oauth") {
     statusNotice = `Registered '${entry.service}'. Run the unlock command below, then click Refresh Status.`;
   } else if (!entry.has_vault_file) {
     statusNotice = `Registered '${entry.service}'. Import and unlock the secret below.`;
+  } else if (eligibility.canTap) {
+    statusNotice = `Registered '${entry.service}'. Tap to unlock below.`;
+  } else if (eligibility.isV2 && !eligibility.isLegacyV1Entry) {
+    statusNotice = `Registered '${entry.service}'. Enter your Master Password to unlock.`;
   } else {
     statusNotice = `Registered '${entry.service}'. Enter your vault password to unlock.`;
   }
@@ -365,6 +556,9 @@ export function applyServiceCreated(
   return {
     kind: "locked",
     entry,
+    vaultSecurity,
+    authMode: auth.authMode,
+    selectedSlotId: auth.selectedSlotId,
     requestedTtl: preferredTtl,
     ttlPreset: ttlSel.ttlPreset,
     customTtl: ttlSel.customTtl,
@@ -387,24 +581,43 @@ export function applyVaultStateRefresh(
     return state;
   }
 
+  const nextVaultSecurity = vaultState.vault_security ?? state.vaultSecurity;
   const targetName = state.entry.service;
   const fresh = vaultState.services.find((svc) => svc.service === targetName);
   if (!fresh) {
     return {
       ...state,
+      vaultSecurity: nextVaultSecurity,
       busy: false,
       inlineError: `Service '${targetName}' was not found in the manifest.`,
       statusNotice: null,
     };
   }
 
+  const nextEligibility = resolveTapEligibility(fresh, nextVaultSecurity);
+  const nextSlotId = nextEligibility.canTap
+    ? (resolvePrimaryTapSlot(nextVaultSecurity, state.selectedSlotId)?.slot_id ??
+      null)
+    : null;
+  const nextAuthMode: UnlockAuthMode = nextEligibility.canTap
+    ? state.authMode
+    : "password";
+
   if (state.kind === "locked") {
+    const stateWithSecurity: UnlockCardState = {
+      ...state,
+      vaultSecurity: nextVaultSecurity,
+      selectedSlotId: nextSlotId,
+    };
     if (fresh.status === "unlocked") {
-      return applyUnlockSuccess(state, fresh);
+      return applyUnlockSuccess(stateWithSecurity, fresh);
     }
     return {
       ...state,
       entry: fresh,
+      vaultSecurity: nextVaultSecurity,
+      authMode: nextAuthMode,
+      selectedSlotId: nextSlotId,
       busy: false,
       inlineError: null,
       statusNotice:
@@ -417,9 +630,17 @@ export function applyVaultStateRefresh(
   // state.kind === "unlocked"
   if (fresh.status === "locked") {
     const ttlSel = resolveTtlSelection(fresh.default_ttl, "4h");
+    const lockedAuth = resolveInitialAuthState(
+      fresh,
+      nextVaultSecurity,
+      state.selectedSlotId,
+    );
     return {
       kind: "locked",
       entry: fresh,
+      vaultSecurity: nextVaultSecurity,
+      authMode: lockedAuth.authMode,
+      selectedSlotId: lockedAuth.selectedSlotId,
       requestedTtl: fresh.default_ttl || "4h",
       ttlPreset: ttlSel.ttlPreset,
       customTtl: ttlSel.customTtl,
@@ -433,6 +654,9 @@ export function applyVaultStateRefresh(
   return {
     ...state,
     entry: fresh,
+    vaultSecurity: nextVaultSecurity,
+    authMode: nextAuthMode,
+    selectedSlotId: nextSlotId,
     busy: false,
     zeroCrossChecked: false,
   };
@@ -489,18 +713,32 @@ export function validateUnlockCredentialsForm(input: {
 }
 
 /** Validate inline Import & Unlock form for unimported `secret` services. */
-export function validateImportAndUnlockForm(input: {
-  service: string;
-  secretValue: string;
-  vaultPassword: string;
-  ttlPreset: string;
-  customTtl: string;
-}): FormValidationResult<ImportSecretInput> {
+export function validateImportAndUnlockForm(
+  input: {
+    service: string;
+    secretValue: string;
+    vaultPassword: string;
+    ttlPreset: string;
+    customTtl: string;
+  } & V2AuthContext,
+  v2Auth?: V2AuthContext,
+): FormValidationResult<ImportSecretInput> {
+  const isV2 = Boolean(v2Auth?.isV2 ?? input.isV2);
+  const authMode: UnlockAuthMode =
+    v2Auth?.authMode ?? input.authMode ?? "password";
+  const slotId = v2Auth?.slotId !== undefined ? v2Auth.slotId : input.slotId;
+
   const fieldErrors: Record<string, string> = {};
   if (!input.secretValue) {
     fieldErrors.secretValue = "Secret value is required.";
   }
-  if (!input.vaultPassword) {
+  if (isV2 && authMode === "tap") {
+    // Passwordless Vault v2 import via tap slot
+  } else if (isV2 && authMode === "password") {
+    if (!input.vaultPassword) {
+      fieldErrors.vaultPassword = "Master password is required.";
+    }
+  } else if (!input.vaultPassword) {
     fieldErrors.vaultPassword = "Vault password is required.";
   }
 
@@ -518,15 +756,24 @@ export function validateImportAndUnlockForm(input: {
     };
   }
 
+  const payload: ImportSecretInput = {
+    service: input.service,
+    secret_value: input.secretValue,
+    vault_password: isV2 && authMode === "tap" ? "" : input.vaultPassword,
+    unlock_immediately: true,
+    ttl: ttlRes.valid ? ttlRes.ttl : "4h",
+  };
+
+  if (isV2) {
+    payload.auth_method = authMode;
+    if (authMode === "tap" && slotId) {
+      payload.slot_id = slotId;
+    }
+  }
+
   return {
     ok: true,
-    payload: {
-      service: input.service,
-      secret_value: input.secretValue,
-      vault_password: input.vaultPassword,
-      unlock_immediately: true,
-      ttl: ttlRes.valid ? ttlRes.ttl : "4h",
-    },
+    payload,
   };
 }
 
@@ -546,7 +793,12 @@ function isValidHttpBaseUrl(rawUrl: string): boolean {
 export function validateUnknownRegisterForm(
   draft: UnknownServiceDraft,
   secrets: { secretValue: string; vaultPassword: string },
+  v2Auth?: V2AuthContext,
 ): FormValidationResult<AddServiceInput> {
+  const isV2 = Boolean(v2Auth?.isV2);
+  const authMode: UnlockAuthMode = v2Auth?.authMode ?? "password";
+  const slotId = v2Auth?.slotId;
+
   const fieldErrors: Record<string, string> = {};
   const service = draft.service.trim();
 
@@ -572,21 +824,43 @@ export function validateUnknownRegisterForm(
     const hasSecret = secrets.secretValue.length > 0;
     const hasPassword = secrets.vaultPassword.length > 0;
 
-    if (draft.unlockImmediately && (!hasSecret || !hasPassword)) {
-      if (!hasSecret) {
+    if (isV2 && authMode === "tap") {
+      if (draft.unlockImmediately && !hasSecret) {
         fieldErrors.secretValue =
           "Secret value is required when Unlock immediately is checked.";
       }
-      if (!hasPassword) {
-        fieldErrors.vaultPassword =
-          "Vault password is required when Unlock immediately is checked.";
+    } else if (isV2 && authMode === "password") {
+      if (draft.unlockImmediately && (!hasSecret || !hasPassword)) {
+        if (!hasSecret) {
+          fieldErrors.secretValue =
+            "Secret value is required when Unlock immediately is checked.";
+        }
+        if (!hasPassword) {
+          fieldErrors.vaultPassword = "Master password is required.";
+        }
+      } else if (hasSecret && !hasPassword) {
+        fieldErrors.vaultPassword = "Master password is required.";
+      } else if (hasPassword && !hasSecret) {
+        fieldErrors.secretValue =
+          "Secret value is required when providing a master password.";
       }
-    } else if (hasSecret && !hasPassword) {
-      fieldErrors.vaultPassword =
-        "Vault password is required to encrypt the secret value.";
-    } else if (hasPassword && !hasSecret) {
-      fieldErrors.secretValue =
-        "Secret value is required when providing a vault password.";
+    } else {
+      if (draft.unlockImmediately && (!hasSecret || !hasPassword)) {
+        if (!hasSecret) {
+          fieldErrors.secretValue =
+            "Secret value is required when Unlock immediately is checked.";
+        }
+        if (!hasPassword) {
+          fieldErrors.vaultPassword =
+            "Vault password is required when Unlock immediately is checked.";
+        }
+      } else if (hasSecret && !hasPassword) {
+        fieldErrors.vaultPassword =
+          "Vault password is required to encrypt the secret value.";
+      } else if (hasPassword && !hasSecret) {
+        fieldErrors.secretValue =
+          "Secret value is required when providing a vault password.";
+      }
     }
   }
 
@@ -616,8 +890,18 @@ export function validateUnknownRegisterForm(
     }
     if (secrets.secretValue.length > 0) {
       payload.secret_value = secrets.secretValue;
-      payload.vault_password = secrets.vaultPassword;
       payload.unlock_immediately = draft.unlockImmediately;
+      if (isV2 && authMode === "tap") {
+        payload.auth_method = "tap";
+        if (slotId) {
+          payload.slot_id = slotId;
+        }
+      } else if (isV2 && authMode === "password") {
+        payload.vault_password = secrets.vaultPassword;
+        payload.auth_method = "password";
+      } else {
+        payload.vault_password = secrets.vaultPassword;
+      }
     }
   } else if (draft.type === "ssh") {
     payload.key_path = draft.keyPath.trim();

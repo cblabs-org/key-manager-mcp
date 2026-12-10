@@ -205,6 +205,75 @@
   align-items: start;
 }
 
+.uc-tap-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+
+.uc-slot-field {
+  min-inline-size: 0;
+}
+
+.uc-slot-select {
+  width: 100%;
+  min-inline-size: 0;
+}
+
+.uc-auth-toggle {
+  white-space: nowrap;
+}
+
+.uc-tap-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 5px 10px;
+  border-radius: var(--km-radius-full);
+  border: 1px solid var(--color-border-info);
+  background: var(--color-background-info);
+  color: var(--color-text-info);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.uc-tap-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: var(--km-radius-full);
+  background: var(--color-ring-info);
+  flex: none;
+  animation: uc-tap-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes uc-tap-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.8);
+  }
+}
+
+.uc-v2-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.uc-v2-tip {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .uc-field-pair {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -215,6 +284,10 @@
 @container unlock-card (inline-size >= 380px) {
   .uc-unlock-row {
     grid-template-columns: minmax(0, 1fr) minmax(130px, 165px);
+  }
+
+  .uc-tap-row--multi {
+    grid-template-columns: minmax(130px, 165px) minmax(0, 1fr);
   }
 }
 
@@ -421,7 +494,9 @@
 
 @media (pointer: coarse) {
   .uc-type-card,
-  .uc-details summary {
+  .uc-details summary,
+  .uc-slot-select,
+  .uc-auth-toggle {
     min-block-size: 44px;
   }
 }
@@ -429,6 +504,14 @@
 @media (forced-colors: active) {
   .uc-type-card:has(> input:checked) {
     outline: 2px solid Highlight;
+  }
+
+  .uc-tap-status {
+    border: 1px solid Highlight;
+  }
+
+  .uc-tap-dot {
+    background: Highlight;
   }
 
   .uc-skeleton-line {
@@ -441,5 +524,9 @@
   .uc-skeleton-line {
     animation: none;
     background: var(--color-background-tertiary);
+  }
+
+  .uc-tap-dot {
+    animation: none;
   }
 }

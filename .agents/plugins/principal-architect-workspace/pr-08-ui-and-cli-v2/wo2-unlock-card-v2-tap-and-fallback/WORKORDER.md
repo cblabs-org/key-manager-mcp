@@ -4,7 +4,7 @@ wo_id: WO-08.2
 pr_id: PR-08
 title: Upgrade Inline Unlock Card to Vault v2 Tap-to-Unlock, TTL Picker, and Fallback
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - ui/src/unlock-card/**
 - ui/src/styles/unlock-card.css
@@ -30,7 +30,26 @@ verification_command: cd ui && npm run typecheck && npm test && npm run build &&
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: f011926aa45d77692f620dca5be5af9c11f9b1e793316a610ac39a64f1fce7ea
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 2
+  receipt_id: rcpt_89f4ea10e71c
+  commit_sha: dba95f581c5f288bebf273d9f060655d6907288a
+  files_modified:
+  - key_manager/ui_dist/unlock-card.html
+  - ui/src/styles/unlock-card.css
+  - ui/src/unlock-card/controls.ts
+  - ui/src/unlock-card/main.ts
+  - ui/src/unlock-card/state.test.ts
+  - ui/src/unlock-card/state.ts
+  - ui/src/unlock-card/views.ts
+  verification_summary: 'cd ui && npm run typecheck && npm test && npm run build &&
+    cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m
+    pytest -v: ============================= 637 passed in 30.19s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-08.2 — Upgrade Inline Unlock Card to Vault v2 Tap-to-Unlock, TTL Picker, and Fallback
@@ -104,4 +123,40 @@ Upgrade the inline chat Unlock Card MCP App (`ui/src/unlock-card/**`, `ui/src/st
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary
+Upgraded the inline chat Unlock Card MCP App (`ui/src/unlock-card/**`, `ui/src/styles/unlock-card.css`, `key_manager/ui_dist/unlock-card.html`) to Vault v2 1-click Tap-to-Unlock + TTL selection with seamless inline Master Password fallback, 1-tap Extend TTL, and passwordless Vault v2 secret import/registration, following **Modern Web Guidance** for accessible form validation feedback and disclosure controls.
+
+### Changes Made
+- **`ui/src/unlock-card/state.ts`**:
+  - Added `vaultSecurity: VaultSecuritySummary | null`, `authMode: "tap" | "password"`, and `selectedSlotId: string | null` across `locked`, `unlocked`, and `unknown` states, hydrated from `RequestUnlockPayload` and refreshed in `applyVaultStateRefresh`.
+  - Added pure helpers `resolveTapEligibility(entry, vaultSecurity)` and `formatTapWaitingLabel(slot)` handling `macos_touchid`, multi-key `fido2_hmac`, `windows_hello`, sealed workday sessions (`password_session_plus_tap` + `session_unsealed: false`), unmigrated `vault_format: "v1"` entries, and external vs. vault-managed SSH keys.
+  - Extended `applyUnlockFailure` with `{ fromTap?: boolean; sessionSealed?: boolean }` to automatically fall back from `"tap"` to `"password"` while preserving `ttlPreset`, `customTtl`, `extendTtlPreset`, and `extendCustomTtl`.
+  - Upgraded `validateImportAndUnlockForm` and `validateUnknownRegisterForm` with optional `V2AuthContext` for passwordless v2 tap (`auth_method: "tap"`, `slot_id`) and Master Password (`auth_method: "password"`) validation while preserving backward compatibility for all v1 tests.
+- **`ui/src/unlock-card/controls.ts`**, **`ui/src/unlock-card/views.ts`**, **`ui/src/unlock-card/main.ts`**:
+  - Added `createSlotSelectField`, `createTapStatusPill`, and `createV2UpgradeTip` helpers.
+  - Upgraded `renderLockedUnlockForm` to default to 1-click Tap-to-Unlock + TTL picker (and conditional `#uc-unlock-slot` selector when 2+ slots are available), live waiting status pill, `"Use Master Password"` toggle, and automatic inline Master Password fallback on tap failure preserving the selected TTL.
+  - Upgraded `renderUnlockedView` to label the drawer `"Extend TTL"` when tap-eligible and support 1-tap Extend TTL with inline Master Password fallback.
+  - Upgraded `renderLockedImportBody` and `renderUnknownView` for passwordless Vault v2 encryption (`Encrypted with Vault v2` badge + 1-tap submit + Master Password toggle) and a non-blocking v2 setup tip on `uninitialized` / `v1_legacy` vaults.
+  - Wired `onAuthModeChange`, `onSlotChange`, `onUnlockTap`, and `onExtendTtlTap` in `main.ts`.
+- **`ui/src/styles/unlock-card.css`**:
+  - Added responsive container-query styles for `.uc-tap-row`, `.uc-slot-select`, `.uc-auth-toggle`, `.uc-tap-status`, `.uc-v2-banner`, and `.uc-v2-tip`, respecting light/dark host tokens, `@media (pointer: coarse)`, `@media (forced-colors: active)`, and `@media (prefers-reduced-motion: reduce)`.
+- **`ui/src/unlock-card/state.test.ts` & `key_manager/ui_dist/unlock-card.html`**:
+  - Preserved all existing tests and added comprehensive Vault v2 tap eligibility, TTL-preserving fallback, `vaultSecurity` refresh, and passwordless import/registration validation tests.
+  - Rebuilt single-file zero-network CSP bundle `key_manager/ui_dist/unlock-card.html`.
+
+### Decisions Made
+- Updated primary tap CTA button text inline when changing the `#uc-unlock-slot` / `#uc-extend-slot` `<select>` instead of triggering a full card re-render so keyboard focus remains on the `<select>` and typed secrets in import/unknown forms are never cleared.
+- Tracked `authMode` and `selectedSlotId` on the `unknown` state variant in addition to `locked` and `unlocked` so passwordless v2 secret registration shares the exact same toggle and tap-failure inline fallback mechanics.
+
+### Dead Ends
+- None.
+
+### Verification
+- `cd ui && npm run typecheck && npm test && npm run build && cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v`
+  - TypeScript (`tsc --noEmit`): passed
+  - Vitest: 4 test files, 46 passed (13 in `src/unlock-card/state.test.ts`)
+  - Vite single-file build: `key_manager/ui_dist/vault.html` (411.05 kB), `key_manager/ui_dist/unlock-card.html` (406.23 kB)
+  - Pytest: 637 passed in 30.71s
+
+### Out-of-Scope Observations
+- None.

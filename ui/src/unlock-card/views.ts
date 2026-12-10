@@ -6,43 +6,90 @@ import {
   getTtlUrgency,
 } from "../shared/ttl";
 import {
+  formatTapUnlockCta,
   isValidServiceName,
+  resolvePrimaryTapSlot,
   type AddServiceInput,
   type ImportSecretInput,
+  type ServiceSummary,
   type ServiceType,
 } from "../shared/types";
 import {
   createMetadataList,
   createPasswordField,
   createServiceHeader,
+  createSlotSelectField,
   createStatusFeedback,
+  createTapStatusPill,
   createTextField,
   createTtlField,
+  createV2UpgradeTip,
   performCopyWithFeedback,
 } from "./controls";
 import {
   buildLockedCliCommand,
   buildUnknownCliHint,
+  formatTapWaitingLabel,
   getCooldownRemainingSeconds,
   resolveEffectiveTtl,
+  resolveTapEligibility,
   validateImportAndUnlockForm,
   validateUnknownRegisterForm,
   validateUnlockCredentialsForm,
+  type TapEligibility,
   type UnknownServiceDraft,
+  type UnlockAuthMode,
   type UnlockCardState,
 } from "./state";
 
 export interface UnlockCardCallbacks {
   onTtlChange: (ttlPreset: string, customTtl: string) => void;
+  onAuthModeChange: (authMode: UnlockAuthMode) => void;
+  onSlotChange: (slotId: string) => void;
   onUnlock: (password: string, ttl: string) => Promise<void>;
+  onUnlockTap: (ttl: string, slotId: string | null) => Promise<void>;
   onImportAndUnlock: (input: ImportSecretInput) => Promise<void>;
   onRefreshStatus: () => Promise<void>;
   onContinueInChat: () => Promise<void>;
   onToggleExtend: () => void;
   onExtendTtlChange: (ttlPreset: string, customTtl: string) => void;
   onExtendTtl: (password: string, ttl: string) => Promise<void>;
+  onExtendTtlTap: (ttl: string, slotId: string | null) => Promise<void>;
   onDraftChange: (patch: Partial<UnknownServiceDraft>) => void;
   onRegisterService: (input: AddServiceInput) => Promise<void>;
+}
+
+function getPasswordFieldMeta(
+  entry: ServiceSummary,
+  eligibility: TapEligibility,
+  mode: "unlock" | "extend",
+): { label: string; placeholder: string } {
+  if (
+    eligibility.isExternalUnvaultedSsh ||
+    (entry.type === "ssh" && !eligibility.isV2)
+  ) {
+    return {
+      label: "SSH Passphrase",
+      placeholder:
+        mode === "extend"
+          ? "Re-enter SSH passphrase"
+          : "Enter SSH key passphrase",
+    };
+  }
+  if (eligibility.isV2 && !eligibility.isLegacyV1Entry) {
+    return {
+      label: "Master Password",
+      placeholder:
+        mode === "extend"
+          ? "Re-enter Master Password"
+          : "Enter Master Password",
+    };
+  }
+  return {
+    label: "Vault Password",
+    placeholder:
+      mode === "extend" ? "Re-enter vault password" : "Enter vault password",
+  };
 }
 
 function renderCooldownErrorBanner(
@@ -206,8 +253,15 @@ function renderLockedImportBody(
   state: Extract<UnlockCardState, { kind: "locked" }>,
   callbacks: UnlockCardCallbacks,
 ): HTMLElement {
-  const { entry } = state;
+  const { entry, vaultSecurity } = state;
   const feedback = createStatusFeedback();
+  const eligibility = resolveTapEligibility(entry, vaultSecurity);
+  const activeSlot = resolvePrimaryTapSlot(vaultSecurity, state.selectedSlotId);
+  const useV2Tap =
+    eligibility.isV2 &&
+    eligibility.canTap &&
+    state.authMode === "tap" &&
+    activeSlot !== null;
 
   const secretField = createPasswordField({
     id: "uc-import-secret",
@@ -219,14 +273,18 @@ function renderLockedImportBody(
     placeholder: "Paste API key or token",
   });
 
-  const pwField = createPasswordField({
-    id: "uc-import-password",
-    name: "vault_password",
-    label: "Vault Password",
-    autocomplete: "new-password",
-    required: true,
-    placeholder: "Encryption password",
-  });
+  const pwField = useV2Tap
+    ? null
+    : createPasswordField({
+        id: "uc-import-password",
+        name: "vault_password",
+        label: eligibility.isV2 ? "Master Password" : "Vault Password",
+        autocomplete: eligibility.isV2 ? "current-password" : "new-password",
+        required: true,
+        placeholder: eligibility.isV2
+          ? "Enter Master Password"
+          : "Encryption password",
+      });
 
   const ttlField = createTtlField({
     idPrefix: "uc-import",
@@ -236,6 +294,23 @@ function renderLockedImportBody(
     onChange: callbacks.onTtlChange,
   });
 
+  let currentSlot = activeSlot;
+  const slotField =
+    useV2Tap && eligibility.availableSlots.length > 1
+      ? createSlotSelectField({
+          id: "uc-import-slot",
+          slots: eligibility.availableSlots,
+          selectedSlotId: state.selectedSlotId,
+          disabled: state.busy,
+          onChange: (slotId) => {
+            currentSlot =
+              eligibility.availableSlots.find((s) => s.slot_id === slotId) ??
+              currentSlot;
+            callbacks.onSlotChange(slotId);
+          },
+        })
+      : null;
+
   const submitBtn = el(
     "button",
     {
@@ -243,8 +318,32 @@ function renderLockedImportBody(
       className: "btn btn-primary",
       disabled: state.busy,
     },
-    state.busy ? "Importing..." : "Import & Unlock",
+    state.busy
+      ? useV2Tap
+        ? formatTapWaitingLabel(currentSlot)
+        : "Importing..."
+      : "Import & Unlock",
   );
+
+  const authToggleBtn =
+    eligibility.isV2 && eligibility.canTap
+      ? el(
+          "button",
+          {
+            type: "button",
+            className: "btn uc-auth-toggle",
+            disabled: state.busy,
+          },
+          useV2Tap ? "Use Master Password" : "Use Touch ID / Security Key",
+        )
+      : null;
+
+  if (authToggleBtn) {
+    authToggleBtn.addEventListener("click", () => {
+      pwField?.clear();
+      callbacks.onAuthModeChange(useV2Tap ? "password" : "tap");
+    });
+  }
 
   const copyCliBtn = el(
     "button",
@@ -261,6 +360,47 @@ function renderLockedImportBody(
     void performCopyWithFeedback(cmd, feedback, "Copied CLI command");
   });
 
+  const v2HeaderRow = eligibility.isV2
+    ? el(
+        "div",
+        { className: "uc-v2-banner" },
+        el("span", { className: "badge badge-info" }, "Encrypted with Vault v2"),
+        el(
+          "span",
+          { className: "km-hint" },
+          useV2Tap
+            ? "No per-service password needed — confirm with 1 tap."
+            : eligibility.fallbackReason ??
+                "Protected by your Vault v2 Master Password.",
+        ),
+      )
+    : el(
+        "p",
+        { className: "km-hint uc-inline-hint" },
+        "No encrypted vault file found yet. Save and unlock inline:",
+      );
+
+  const controlsRow = useV2Tap
+    ? el(
+        "div",
+        {
+          className: slotField ? "uc-tap-row uc-tap-row--multi" : "uc-tap-row",
+        },
+        ttlField.container,
+        slotField?.container ?? null,
+      )
+    : el(
+        "div",
+        { className: "uc-unlock-row" },
+        pwField?.container ?? null,
+        ttlField.container,
+      );
+
+  const tapStatusEl =
+    useV2Tap && state.busy
+      ? createTapStatusPill(formatTapWaitingLabel(currentSlot))
+      : null;
+
   const form = el(
     "form",
     {
@@ -268,39 +408,53 @@ function renderLockedImportBody(
       noValidate: true,
       ariaLabel: `Import and unlock ${entry.service}`,
     },
-    el(
-      "p",
-      { className: "km-hint uc-inline-hint" },
-      "No encrypted vault file found yet. Save and unlock inline:",
-    ),
+    v2HeaderRow,
     secretField.container,
-    el("div", { className: "uc-unlock-row" }, pwField.container, ttlField.container),
-    el("div", { className: "uc-actions" }, submitBtn, copyCliBtn),
+    controlsRow,
+    tapStatusEl,
+    el(
+      "div",
+      { className: "uc-actions" },
+      submitBtn,
+      authToggleBtn,
+      copyCliBtn,
+    ),
+    !eligibility.isV2 ? createV2UpgradeTip(vaultSecurity) : null,
     feedback.element,
   );
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const secretValue = secretField.readAndClear();
-    const vaultPassword = pwField.readAndClear();
+    const vaultPassword = pwField ? pwField.readAndClear() : "";
     const sel = ttlField.getSelection();
+    const slotId = slotField?.getSelectedSlotId() ?? currentSlot?.slot_id ?? null;
 
-    const validation = validateImportAndUnlockForm({
-      service: entry.service,
-      secretValue,
-      vaultPassword,
-      ttlPreset: sel.ttlPreset,
-      customTtl: sel.customTtl,
-    });
+    const validation = validateImportAndUnlockForm(
+      {
+        service: entry.service,
+        secretValue,
+        vaultPassword,
+        ttlPreset: sel.ttlPreset,
+        customTtl: sel.customTtl,
+      },
+      eligibility.isV2
+        ? {
+            isV2: true,
+            authMode: useV2Tap ? "tap" : "password",
+            slotId,
+          }
+        : undefined,
+    );
 
     if (!validation.ok) {
       secretField.setInvalid(validation.fieldErrors.secretValue ?? null);
-      pwField.setInvalid(validation.fieldErrors.vaultPassword ?? null);
+      pwField?.setInvalid(validation.fieldErrors.vaultPassword ?? null);
       ttlField.setInvalid(validation.fieldErrors.ttl ?? null);
 
       if (validation.fieldErrors.secretValue) {
         secretField.input.focus();
-      } else if (validation.fieldErrors.vaultPassword) {
+      } else if (validation.fieldErrors.vaultPassword && pwField) {
         pwField.input.focus();
       } else if (validation.fieldErrors.ttl) {
         (sel.ttlPreset === "custom"
@@ -322,20 +476,12 @@ function renderLockedUnlockForm(
   callbacks: UnlockCardCallbacks,
   cooldownSec: number,
 ): HTMLElement {
-  const { entry } = state;
+  const { entry, vaultSecurity } = state;
   const feedback = createStatusFeedback();
-  const pwLabel = entry.type === "ssh" ? "SSH Passphrase" : "Vault Password";
-
-  const pwField = createPasswordField({
-    id: "uc-unlock-password",
-    name: "password",
-    label: pwLabel,
-    autocomplete: "current-password",
-    required: true,
-    autofocus: true,
-    placeholder:
-      entry.type === "ssh" ? "Enter SSH key passphrase" : "Enter vault password",
-  });
+  const eligibility = resolveTapEligibility(entry, vaultSecurity);
+  const activeSlot = resolvePrimaryTapSlot(vaultSecurity, state.selectedSlotId);
+  const useTap =
+    eligibility.canTap && state.authMode === "tap" && activeSlot !== null;
 
   const ttlField = createTtlField({
     idPrefix: "uc-unlock",
@@ -344,17 +490,6 @@ function renderLockedUnlockForm(
     customTtl: state.customTtl,
     onChange: callbacks.onTtlChange,
   });
-
-  const submitBtn = el(
-    "button",
-    {
-      type: "submit",
-      className: "btn btn-primary",
-      disabled: state.busy || cooldownSec > 0,
-      dataset: { ucSubmitUnlock: "true" },
-    },
-    state.busy ? "Unlocking..." : "Unlock",
-  );
 
   const copyCliBtn = el(
     "button",
@@ -371,6 +506,143 @@ function renderLockedUnlockForm(
     void performCopyWithFeedback(cmd, feedback, "Copied CLI command");
   });
 
+  if (useTap && activeSlot) {
+    let currentSlot = activeSlot;
+
+    const submitBtn = el(
+      "button",
+      {
+        type: "submit",
+        className: "btn btn-primary",
+        disabled: state.busy || cooldownSec > 0,
+        dataset: { ucSubmitUnlock: "true" },
+      },
+      state.busy
+        ? formatTapWaitingLabel(currentSlot)
+        : formatTapUnlockCta(currentSlot, "unlock"),
+    );
+
+    const slotField =
+      eligibility.availableSlots.length > 1
+        ? createSlotSelectField({
+            id: "uc-unlock-slot",
+            slots: eligibility.availableSlots,
+            selectedSlotId: state.selectedSlotId,
+            disabled: state.busy,
+            onChange: (slotId) => {
+              const next =
+                eligibility.availableSlots.find((s) => s.slot_id === slotId) ??
+                currentSlot;
+              currentSlot = next;
+              if (!state.busy) {
+                submitBtn.textContent = formatTapUnlockCta(currentSlot, "unlock");
+              }
+              callbacks.onSlotChange(slotId);
+            },
+          })
+        : null;
+
+    const usePwBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn uc-auth-toggle",
+        disabled: state.busy,
+      },
+      "Use Master Password",
+    );
+    usePwBtn.addEventListener("click", () => {
+      callbacks.onAuthModeChange("password");
+    });
+
+    const tapStatusEl = state.busy
+      ? createTapStatusPill(formatTapWaitingLabel(currentSlot))
+      : null;
+
+    const form = el(
+      "form",
+      {
+        className: "uc-form",
+        noValidate: true,
+        ariaLabel: `Unlock ${entry.service}`,
+      },
+      el(
+        "div",
+        {
+          className: slotField ? "uc-tap-row uc-tap-row--multi" : "uc-tap-row",
+        },
+        ttlField.container,
+        slotField?.container ?? null,
+      ),
+      tapStatusEl,
+      el("div", { className: "uc-actions" }, submitBtn, usePwBtn, copyCliBtn),
+      feedback.element,
+    );
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const sel = ttlField.getSelection();
+      const eff = resolveEffectiveTtl(sel.ttlPreset, sel.customTtl);
+      if (!eff.valid) {
+        ttlField.setInvalid(eff.error);
+        (sel.ttlPreset === "custom"
+          ? ttlField.customInput
+          : ttlField.select
+        ).focus();
+        return;
+      }
+      const slotId =
+        slotField?.getSelectedSlotId() ?? currentSlot.slot_id ?? null;
+      void callbacks.onUnlockTap(eff.ttl, slotId);
+    });
+
+    return form;
+  }
+
+  const pwMeta = getPasswordFieldMeta(entry, eligibility, "unlock");
+  const pwField = createPasswordField({
+    id: "uc-unlock-password",
+    name: "password",
+    label: pwMeta.label,
+    autocomplete: "current-password",
+    required: true,
+    autofocus: true,
+    placeholder: pwMeta.placeholder,
+  });
+
+  const submitBtn = el(
+    "button",
+    {
+      type: "submit",
+      className: "btn btn-primary",
+      disabled: state.busy || cooldownSec > 0,
+      dataset: { ucSubmitUnlock: "true" },
+    },
+    state.busy ? "Unlocking..." : "Unlock",
+  );
+
+  const useTapBtn = eligibility.canTap
+    ? el(
+        "button",
+        {
+          type: "button",
+          className: "btn uc-auth-toggle",
+          disabled: state.busy,
+        },
+        "Use Touch ID / Security Key",
+      )
+    : null;
+  if (useTapBtn) {
+    useTapBtn.addEventListener("click", () => {
+      pwField.clear();
+      callbacks.onAuthModeChange("tap");
+    });
+  }
+
+  const fallbackHint = eligibility.fallbackReason
+    ? el("p", { className: "km-hint uc-inline-hint" }, eligibility.fallbackReason)
+    : null;
+
   const form = el(
     "form",
     {
@@ -378,8 +650,10 @@ function renderLockedUnlockForm(
       noValidate: true,
       ariaLabel: `Unlock ${entry.service}`,
     },
+    fallbackHint,
     el("div", { className: "uc-unlock-row" }, pwField.container, ttlField.container),
-    el("div", { className: "uc-actions" }, submitBtn, copyCliBtn),
+    el("div", { className: "uc-actions" }, submitBtn, useTapBtn, copyCliBtn),
+    !eligibility.isV2 ? createV2UpgradeTip(vaultSecurity) : null,
     feedback.element,
   );
 
@@ -392,7 +666,7 @@ function renderLockedUnlockForm(
       password,
       ttlPreset: sel.ttlPreset,
       customTtl: sel.customTtl,
-      passwordLabel: pwLabel,
+      passwordLabel: pwMeta.label,
     });
 
     if (!validation.ok) {
@@ -537,6 +811,14 @@ function renderUnlockedView(
     state.extendOpen ? cooldownSec : 0,
   );
 
+  const eligibility = resolveTapEligibility(entry, state.vaultSecurity);
+  const activeSlot = resolvePrimaryTapSlot(
+    state.vaultSecurity,
+    state.selectedSlotId,
+  );
+  const useExtendTap =
+    eligibility.canTap && state.authMode === "tap" && activeSlot !== null;
+
   let extendDrawer: HTMLElement | null = null;
   if (entry.type !== "oauth") {
     const extendToggleBtn = el(
@@ -547,7 +829,7 @@ function renderUnlockedView(
         ariaExpanded: state.extendOpen ? "true" : "false",
         ariaControls: "uc-extend-drawer",
       },
-      "Extend TTL (Requires Password)",
+      eligibility.canTap ? "Extend TTL" : "Extend TTL (Requires Password)",
     );
     extendToggleBtn.addEventListener("click", () => {
       callbacks.onToggleExtend();
@@ -555,21 +837,6 @@ function renderUnlockedView(
     actionButtons.push(extendToggleBtn);
 
     if (state.extendOpen) {
-      const pwLabel =
-        entry.type === "ssh" ? "SSH Passphrase" : "Vault Password";
-      const pwField = createPasswordField({
-        id: "uc-extend-password",
-        name: "extend_password",
-        label: pwLabel,
-        autocomplete: "current-password",
-        required: true,
-        autofocus: true,
-        placeholder:
-          entry.type === "ssh"
-            ? "Re-enter SSH passphrase"
-            : "Re-enter vault password",
-      });
-
       const ttlField = createTtlField({
         idPrefix: "uc-extend",
         label: "New TTL",
@@ -577,17 +844,6 @@ function renderUnlockedView(
         customTtl: state.extendCustomTtl,
         onChange: callbacks.onExtendTtlChange,
       });
-
-      const applyBtn = el(
-        "button",
-        {
-          type: "submit",
-          className: "btn btn-sm btn-primary",
-          disabled: state.busy || cooldownSec > 0,
-          dataset: { ucSubmitUnlock: "true" },
-        },
-        state.busy ? "Applying..." : "Apply TTL",
-      );
 
       const cancelBtn = el(
         "button",
@@ -598,63 +854,223 @@ function renderUnlockedView(
         },
         "Cancel",
       );
-      cancelBtn.addEventListener("click", () => {
-        pwField.clear();
-        callbacks.onToggleExtend();
-      });
 
-      const form = el(
-        "form",
-        {
-          id: "uc-extend-drawer",
-          className: "uc-extend-drawer",
-          noValidate: true,
-          ariaLabel: `Extend TTL for ${entry.service}`,
-        },
-        errorBanner,
-        el(
-          "div",
-          { className: "uc-unlock-row" },
-          pwField.container,
-          ttlField.container,
-        ),
-        el("div", { className: "uc-actions" }, applyBtn, cancelBtn),
-      );
+      if (useExtendTap && activeSlot) {
+        let currentSlot = activeSlot;
 
-      form.addEventListener("submit", (event) => {
-        event.preventDefault();
-        const password = pwField.readAndClear();
-        const sel = ttlField.getSelection();
+        const applyTapBtn = el(
+          "button",
+          {
+            type: "submit",
+            className: "btn btn-sm btn-primary",
+            disabled: state.busy || cooldownSec > 0,
+            dataset: { ucSubmitUnlock: "true" },
+          },
+          state.busy
+            ? formatTapWaitingLabel(currentSlot)
+            : formatTapUnlockCta(currentSlot, "extend"),
+        );
 
-        const validation = validateUnlockCredentialsForm({
-          password,
-          ttlPreset: sel.ttlPreset,
-          customTtl: sel.customTtl,
-          passwordLabel: pwLabel,
+        const slotField =
+          eligibility.availableSlots.length > 1
+            ? createSlotSelectField({
+                id: "uc-extend-slot",
+                slots: eligibility.availableSlots,
+                selectedSlotId: state.selectedSlotId,
+                disabled: state.busy,
+                onChange: (slotId) => {
+                  const next =
+                    eligibility.availableSlots.find(
+                      (s) => s.slot_id === slotId,
+                    ) ?? currentSlot;
+                  currentSlot = next;
+                  if (!state.busy) {
+                    applyTapBtn.textContent = formatTapUnlockCta(
+                      currentSlot,
+                      "extend",
+                    );
+                  }
+                  callbacks.onSlotChange(slotId);
+                },
+              })
+            : null;
+
+        const usePwBtn = el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-sm uc-auth-toggle",
+            disabled: state.busy,
+          },
+          "Use Master Password",
+        );
+        usePwBtn.addEventListener("click", () => {
+          callbacks.onAuthModeChange("password");
         });
 
-        if (!validation.ok) {
-          pwField.setInvalid(validation.fieldErrors.password ?? null);
-          ttlField.setInvalid(validation.fieldErrors.ttl ?? null);
+        cancelBtn.addEventListener("click", () => {
+          callbacks.onToggleExtend();
+        });
 
-          if (validation.fieldErrors.password) {
-            pwField.input.focus();
-          } else if (validation.fieldErrors.ttl) {
+        const tapStatusEl = state.busy
+          ? createTapStatusPill(formatTapWaitingLabel(currentSlot))
+          : null;
+
+        const form = el(
+          "form",
+          {
+            id: "uc-extend-drawer",
+            className: "uc-extend-drawer",
+            noValidate: true,
+            ariaLabel: `Extend TTL for ${entry.service}`,
+          },
+          errorBanner,
+          el(
+            "div",
+            {
+              className: slotField
+                ? "uc-tap-row uc-tap-row--multi"
+                : "uc-tap-row",
+            },
+            ttlField.container,
+            slotField?.container ?? null,
+          ),
+          tapStatusEl,
+          el(
+            "div",
+            { className: "uc-actions" },
+            applyTapBtn,
+            usePwBtn,
+            cancelBtn,
+          ),
+        );
+
+        form.addEventListener("submit", (event) => {
+          event.preventDefault();
+          const sel = ttlField.getSelection();
+          const eff = resolveEffectiveTtl(sel.ttlPreset, sel.customTtl);
+          if (!eff.valid) {
+            ttlField.setInvalid(eff.error);
             (sel.ttlPreset === "custom"
               ? ttlField.customInput
               : ttlField.select
             ).focus();
+            return;
           }
-          return;
+          const slotId =
+            slotField?.getSelectedSlotId() ?? currentSlot.slot_id ?? null;
+          void callbacks.onExtendTtlTap(eff.ttl, slotId);
+        });
+
+        extendDrawer = form;
+      } else {
+        const pwMeta = getPasswordFieldMeta(entry, eligibility, "extend");
+        const pwField = createPasswordField({
+          id: "uc-extend-password",
+          name: "extend_password",
+          label: pwMeta.label,
+          autocomplete: "current-password",
+          required: true,
+          autofocus: true,
+          placeholder: pwMeta.placeholder,
+        });
+
+        const applyBtn = el(
+          "button",
+          {
+            type: "submit",
+            className: "btn btn-sm btn-primary",
+            disabled: state.busy || cooldownSec > 0,
+            dataset: { ucSubmitUnlock: "true" },
+          },
+          state.busy ? "Applying..." : "Apply TTL",
+        );
+
+        const useTapBtn = eligibility.canTap
+          ? el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-sm uc-auth-toggle",
+                disabled: state.busy,
+              },
+              "Use Touch ID / Security Key",
+            )
+          : null;
+        if (useTapBtn) {
+          useTapBtn.addEventListener("click", () => {
+            pwField.clear();
+            callbacks.onAuthModeChange("tap");
+          });
         }
 
-        void callbacks.onExtendTtl(
-          validation.payload.password,
-          validation.payload.ttl,
-        );
-      });
+        cancelBtn.addEventListener("click", () => {
+          pwField.clear();
+          callbacks.onToggleExtend();
+        });
 
-      extendDrawer = form;
+        const fallbackHint = eligibility.fallbackReason
+          ? el(
+              "p",
+              { className: "km-hint uc-inline-hint" },
+              eligibility.fallbackReason,
+            )
+          : null;
+
+        const form = el(
+          "form",
+          {
+            id: "uc-extend-drawer",
+            className: "uc-extend-drawer",
+            noValidate: true,
+            ariaLabel: `Extend TTL for ${entry.service}`,
+          },
+          errorBanner,
+          fallbackHint,
+          el(
+            "div",
+            { className: "uc-unlock-row" },
+            pwField.container,
+            ttlField.container,
+          ),
+          el("div", { className: "uc-actions" }, applyBtn, useTapBtn, cancelBtn),
+        );
+
+        form.addEventListener("submit", (event) => {
+          event.preventDefault();
+          const password = pwField.readAndClear();
+          const sel = ttlField.getSelection();
+
+          const validation = validateUnlockCredentialsForm({
+            password,
+            ttlPreset: sel.ttlPreset,
+            customTtl: sel.customTtl,
+            passwordLabel: pwMeta.label,
+          });
+
+          if (!validation.ok) {
+            pwField.setInvalid(validation.fieldErrors.password ?? null);
+            ttlField.setInvalid(validation.fieldErrors.ttl ?? null);
+
+            if (validation.fieldErrors.password) {
+              pwField.input.focus();
+            } else if (validation.fieldErrors.ttl) {
+              (sel.ttlPreset === "custom"
+                ? ttlField.customInput
+                : ttlField.select
+              ).focus();
+            }
+            return;
+          }
+
+          void callbacks.onExtendTtl(
+            validation.payload.password,
+            validation.payload.ttl,
+          );
+        });
+
+        extendDrawer = form;
+      }
     }
   }
 
@@ -692,8 +1108,15 @@ function renderUnknownView(
   state: Extract<UnlockCardState, { kind: "unknown" }>,
   callbacks: UnlockCardCallbacks,
 ): void {
-  const { draft } = state;
+  const { draft, vaultSecurity } = state;
   const feedback = createStatusFeedback();
+  const eligibility = resolveTapEligibility(null, vaultSecurity);
+  const activeSlot = resolvePrimaryTapSlot(vaultSecurity, state.selectedSlotId);
+  const useV2Tap =
+    eligibility.isV2 &&
+    eligibility.canTap &&
+    state.authMode === "tap" &&
+    activeSlot !== null;
 
   const headingEl = el(
     "h1",
@@ -805,14 +1228,35 @@ function renderUnknownView(
     placeholder: "Paste API key or secret",
   });
 
-  const vaultPwField = createPasswordField({
-    id: "uc-unknown-vault-password",
-    name: "vault_password",
-    label: "Vault Password",
-    autocomplete: "new-password",
-    required: draft.unlockImmediately,
-    placeholder: "Password to encrypt vault",
-  });
+  const vaultPwField = useV2Tap
+    ? null
+    : createPasswordField({
+        id: "uc-unknown-vault-password",
+        name: "vault_password",
+        label: eligibility.isV2 ? "Master Password" : "Vault Password",
+        autocomplete: eligibility.isV2 ? "current-password" : "new-password",
+        required: draft.unlockImmediately,
+        placeholder: eligibility.isV2
+          ? "Enter Master Password"
+          : "Password to encrypt vault",
+      });
+
+  let currentSlot = activeSlot;
+  const slotField =
+    useV2Tap && eligibility.availableSlots.length > 1
+      ? createSlotSelectField({
+          id: "uc-unknown-slot",
+          slots: eligibility.availableSlots,
+          selectedSlotId: state.selectedSlotId,
+          disabled: state.busy,
+          onChange: (slotId) => {
+            currentSlot =
+              eligibility.availableSlots.find((s) => s.slot_id === slotId) ??
+              currentSlot;
+            callbacks.onSlotChange(slotId);
+          },
+        })
+      : null;
 
   const unlockNowCheckbox = el("input", {
     id: "uc-unknown-unlock-now",
@@ -871,19 +1315,47 @@ function renderUnknownView(
     ),
   );
 
+  const v2SecretBanner = eligibility.isV2
+    ? el(
+        "div",
+        { className: "uc-v2-banner" },
+        el("span", { className: "badge badge-info" }, "Encrypted with Vault v2"),
+        el(
+          "span",
+          { className: "km-hint" },
+          useV2Tap
+            ? "No per-service password needed — confirm with 1 tap."
+            : eligibility.fallbackReason ??
+                "Protected by your Vault v2 Master Password.",
+        ),
+      )
+    : null;
+
+  const secretInputsNode = useV2Tap
+    ? slotField
+      ? el(
+          "div",
+          { className: "uc-field-pair" },
+          secretField.container,
+          slotField.container,
+        )
+      : secretField.container
+    : el(
+        "div",
+        { className: "uc-field-pair" },
+        secretField.container,
+        vaultPwField?.container ?? null,
+      );
+
   const secretGroup = el(
     "div",
     {
       className: "uc-type-section",
       hidden: draft.type !== "secret",
     },
+    v2SecretBanner,
     envVarField.container,
-    el(
-      "div",
-      { className: "uc-field-pair" },
-      secretField.container,
-      vaultPwField.container,
-    ),
+    secretInputsNode,
     el(
       "label",
       { className: "km-checkbox-row", htmlFor: "uc-unknown-unlock-now" },
@@ -924,18 +1396,46 @@ function renderUnknownView(
       disabled: state.busy,
     },
     state.busy
-      ? "Saving..."
+      ? useV2Tap && draft.type === "secret"
+        ? formatTapWaitingLabel(currentSlot)
+        : "Saving..."
       : draft.type === "secret" && draft.unlockImmediately
         ? "Register & Unlock"
         : "Register Service",
   );
 
+  const authToggleBtn =
+    eligibility.isV2 && eligibility.canTap
+      ? el(
+          "button",
+          {
+            type: "button",
+            className: "btn uc-auth-toggle",
+            disabled: state.busy,
+            hidden: draft.type !== "secret",
+          },
+          useV2Tap ? "Use Master Password" : "Use Touch ID / Security Key",
+        )
+      : null;
+
+  if (authToggleBtn) {
+    authToggleBtn.addEventListener("click", () => {
+      vaultPwField?.clear();
+      callbacks.onAuthModeChange(useV2Tap ? "password" : "tap");
+    });
+  }
+
   const syncUnknownTypeUI = (selectedType: ServiceType, unlockNow: boolean): void => {
     secretGroup.hidden = selectedType !== "secret";
     sshGroup.hidden = selectedType !== "ssh";
     oauthGroup.hidden = selectedType !== "oauth";
+    if (authToggleBtn) {
+      authToggleBtn.hidden = selectedType !== "secret";
+    }
     secretField.input.required = selectedType === "secret" && unlockNow;
-    vaultPwField.input.required = selectedType === "secret" && unlockNow;
+    if (vaultPwField) {
+      vaultPwField.input.required = selectedType === "secret" && unlockNow;
+    }
     if (!state.busy) {
       submitBtn.textContent =
         selectedType === "secret" && unlockNow
@@ -1001,6 +1501,11 @@ function renderUnknownView(
     void performCopyWithFeedback(cmd, feedback, "Copied CLI hint");
   });
 
+  const tapStatusEl =
+    useV2Tap && state.busy && draft.type === "secret"
+      ? createTapStatusPill(formatTapWaitingLabel(currentSlot))
+      : null;
+
   const form = el(
     "form",
     {
@@ -1019,15 +1524,24 @@ function renderUnknownView(
     secretGroup,
     sshGroup,
     oauthGroup,
-    el("div", { className: "uc-actions" }, submitBtn, copyCliBtn),
+    tapStatusEl,
+    el(
+      "div",
+      { className: "uc-actions" },
+      submitBtn,
+      authToggleBtn,
+      copyCliBtn,
+    ),
+    !eligibility.isV2 ? createV2UpgradeTip(vaultSecurity) : null,
     feedback.element,
   );
 
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const secretValue = secretField.readAndClear();
-    const vaultPassword = vaultPwField.readAndClear();
+    const vaultPassword = vaultPwField ? vaultPwField.readAndClear() : "";
     const sel = ttlField.getSelection();
+    const slotId = slotField?.getSelectedSlotId() ?? currentSlot?.slot_id ?? null;
 
     const nextDraft: UnknownServiceDraft = {
       service: serviceField.input.value,
@@ -1045,17 +1559,27 @@ function renderUnknownView(
       unlockImmediately: unlockNowCheckbox.checked,
     };
 
-    const validation = validateUnknownRegisterForm(nextDraft, {
-      secretValue,
-      vaultPassword,
-    });
+    const validation = validateUnknownRegisterForm(
+      nextDraft,
+      {
+        secretValue,
+        vaultPassword,
+      },
+      eligibility.isV2
+        ? {
+            isV2: true,
+            authMode: useV2Tap ? "tap" : "password",
+            slotId,
+          }
+        : undefined,
+    );
 
     if (!validation.ok) {
       serviceField.setInvalid(validation.fieldErrors.service ?? null);
       ttlField.setInvalid(validation.fieldErrors.ttl ?? null);
       baseUrlField.setInvalid(validation.fieldErrors.baseUrl ?? null);
       secretField.setInvalid(validation.fieldErrors.secretValue ?? null);
-      vaultPwField.setInvalid(validation.fieldErrors.vaultPassword ?? null);
+      vaultPwField?.setInvalid(validation.fieldErrors.vaultPassword ?? null);
 
       if (validation.fieldErrors.service) {
         serviceField.input.focus();
@@ -1066,7 +1590,7 @@ function renderUnknownView(
         ).focus();
       } else if (validation.fieldErrors.secretValue) {
         secretField.input.focus();
-      } else if (validation.fieldErrors.vaultPassword) {
+      } else if (validation.fieldErrors.vaultPassword && vaultPwField) {
         vaultPwField.input.focus();
       } else if (validation.fieldErrors.baseUrl) {
         httpDetails.open = true;

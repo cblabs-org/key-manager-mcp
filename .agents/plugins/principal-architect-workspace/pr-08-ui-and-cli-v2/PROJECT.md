@@ -42,9 +42,9 @@ work_orders:
   slug: wo2-unlock-card-v2-tap-and-fallback
   title: Upgrade Inline Unlock Card to Vault v2 Tap-to-Unlock, TTL Picker, and Fallback
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 2
+  commit_sha: dba95f581c5f288bebf273d9f060655d6907288a
 - id: WO-08.3
   slug: wo3-vault-console-v2-and-bundles
   title: Upgrade Vault Console to v2 Setup/Migration Wizard, Slot Manager & Bundles
