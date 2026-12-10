@@ -21,7 +21,7 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: bb3dec74b3b45c3a8863916f2ac8a8253c3998bc3b222e713c1368b9b81d28a7
-status: APPROVED
+status: STAGED_FOR_AUDIT
 approved_at: '2026-12-10T16:55:43.669980Z'
 github_pr: null
 work_orders:
