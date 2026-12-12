@@ -112,6 +112,20 @@ prs:
   - modern-web-guidance
   status: GRADUATED
   github_pr: null
+- id: PR-11
+  slug: pr-11-rename-activity-log
+  title: Rename UI Audit Log Tab to Activity Log (Session-Scoped)
+  branch: feat/pr-11-rename-activity-log
+  base_branch: feat/pr-10-compact-unlock-cards-and-ui-polish
+  depends_on:
+  - PR-10
+  allowed_modules:
+  - ui/src/vault/main.ts
+  - ui/src/vault/audit-table.ts
+  - key_manager/ui_dist/vault.html
+  required_skills: []
+  status: PLANNED
+  github_pr: null
 ---
 
 # Vault v2 Envelope Encryption, System Biometric/FIDO2 2FA & Security Hardening
