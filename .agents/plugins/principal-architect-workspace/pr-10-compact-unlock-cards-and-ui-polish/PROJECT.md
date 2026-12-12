@@ -26,7 +26,14 @@ charter:
 status: PLANNED
 approved_at: null
 github_pr: null
-work_orders: []
+work_orders:
+- id: WO-10.1
+  slug: wo1-compact-unlock-cards-and-ui-polish
+  title: Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal
+  complexity: architect
+  status: PENDING
+  attempts: 0
+  commit_sha: null
 ---
 
 # PR-10 — Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal
@@ -80,5 +87,16 @@ Visual review of the Vault Console UI revealed four compounding issues:
 - **Subagent Dispatch Workaround:** Dispatch Engineers and the Cold-Firewall Auditor using `TypeName: "self"` with leading newline + canonical spawn headers (`PA_ROLE: engineer` / `PA_ROLE: auditor`, `WO_ID`, `PR_ID: PR-10`, `PROGRAMME_ID: prog-vault-v2-system-auth`).
 
 ## 3. Implementation Plan & Work Order Breakdown
+
+PR-10 is scoped to a single cohesive Work Order (`WO-10.1`) touching `key_manager/server.py`, `ui/**`, `key_manager/ui_dist/**`, `tests/test_server.py`, and `tests/test_ui_assets.py`:
+
+| Work Order | Slug | Complexity | Scope & Key Deliverables |
+|---|---|---|---|
+| `WO-10.1` | `wo1-compact-unlock-cards-and-ui-polish` | `architect` | Fix `[hidden] { display: none !important; }` in `tokens.css`; clean up Vault header to single `Security & Slots` + single contextual action button; add non-secret `manifest_yaml` to `_build_vault_state` and `KmAppStatePayloadSchema` with `View manifest.yaml` read-only modal; implement compact Unlock-Ready cards (`Unlock` / `Extend` + inline TTL `<select>`) with 1-click `Details ▾` disclosure, `Other Unlock Methods`, `Utilities & Danger` row, and auto-fallback expansion; simplify Inline Unlock Card CTA to `Unlock` / `Extend` beside compact TTL picker; update Vitest + Pytest coverage and rebuild zero-network bundles. |
+
+### Execution Order & Verification
+1. Lock `WO-10.1` via `pa pr approve-plan PR-10` and branch `pr-10-compact-unlock-cards-and-ui-polish/wo1-compact-unlock-cards-and-ui-polish`.
+2. Execute `WO-10.1` via Tier 3 Engineer (`Model: "inherit"`), verifying with `cd ui && npm run typecheck && npm test && npm run build && cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v` and stamping receipt via `pa wo verify WO-10.1`.
+3. Fast-forward `feat/pr-10-compact-unlock-cards-and-ui-polish`, open/sync GitHub PR, run Step 6A Cold-Firewall Audit (`Model: "inherit"`), and graduate via `pa pr graduate PR-10`.
 
 ## 4. Outcome & Session Log
