@@ -124,7 +124,7 @@ prs:
   - ui/src/vault/audit-table.ts
   - key_manager/ui_dist/vault.html
   required_skills: []
-  status: PLANNED
+  status: GRADUATED
   github_pr: null
 ---
 

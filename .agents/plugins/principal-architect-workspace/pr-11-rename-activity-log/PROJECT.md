@@ -19,7 +19,7 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: e10ed06897ade5a63853a0afb86e15ba2f2ef3ceff2471f27e1a51c9c136f952
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-12T22:48:19.732077Z'
 github_pr: 10
 work_orders:
@@ -73,3 +73,15 @@ PR-11 is scoped to a single mechanical Work Order (`WO-11.1`) touching `ui/src/v
 3. Fast-forward `feat/pr-11-rename-activity-log`, open/sync GitHub PR, run Step 6A Cold-Firewall Audit (`Model: "inherit"`), and graduate via `pa pr graduate PR-11`.
 
 ## 4. Outcome & Session Log
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-11` / `pr-11-rename-activity-log` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-12
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`1ca13acee11b`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-11.1 | COMPLETED | 1 | `f5f9bfe7b906` |
+<!-- pa:graduation-summary end -->
