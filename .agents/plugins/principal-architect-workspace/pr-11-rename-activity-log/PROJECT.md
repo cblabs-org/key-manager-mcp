@@ -27,9 +27,9 @@ work_orders:
   slug: wo1-rename-activity-log
   title: Rename Vault Console Audit Log Labels to Activity Log
   complexity: mechanical
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: f5f9bfe7b906180c35787046f8829dba5cd1c3a8
 ---
 
 # PR-11 — Rename UI Audit Log Tab to Activity Log (Session-Scoped)

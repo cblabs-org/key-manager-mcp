@@ -249,7 +249,7 @@ async function main(): Promise<void> {
       ariaSelected: "false",
       tabIndex: -1,
     },
-    "Audit Log",
+    "Activity Log",
     auditTabCount,
   );
 
