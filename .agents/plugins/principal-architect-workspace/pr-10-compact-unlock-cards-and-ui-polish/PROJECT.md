@@ -23,7 +23,7 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: 41ff1a1a45712c52a281abaf9602493591bc4cc531f2c32c80113519e5e4c54d
-status: AUDIT_APPROVED
+status: GRADUATED
 approved_at: '2026-12-12T22:23:21.889858Z'
 github_pr: 9
 work_orders:
@@ -100,3 +100,15 @@ PR-10 is scoped to a single cohesive Work Order (`WO-10.1`) touching `key_manage
 3. Fast-forward `feat/pr-10-compact-unlock-cards-and-ui-polish`, open/sync GitHub PR, run Step 6A Cold-Firewall Audit (`Model: "inherit"`), and graduate via `pa pr graduate PR-10`.
 
 ## 4. Outcome & Session Log
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-10` / `pr-10-compact-unlock-cards-and-ui-polish` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-12
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`ceed4e8bf684`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-10.1 | COMPLETED | 1 | `4342453daabf` |
+<!-- pa:graduation-summary end -->

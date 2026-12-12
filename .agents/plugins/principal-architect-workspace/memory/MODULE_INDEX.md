@@ -59,6 +59,7 @@
 | [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
 | [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
 | [pr-09-one-click-unlock-ux](../pr-09-one-click-unlock-ux/PROJECT.md) | One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix) | [PROJECT.md](../pr-09-one-click-unlock-ux/PROJECT.md) |
+| [pr-10-compact-unlock-cards-and-ui-polish](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) | Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal | [PROJECT.md](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) |
 
 ## key_manager/ui_dist/**
 
@@ -68,6 +69,7 @@
 | [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
 | [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
 | [pr-09-one-click-unlock-ux](../pr-09-one-click-unlock-ux/PROJECT.md) | One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix) | [PROJECT.md](../pr-09-one-click-unlock-ux/PROJECT.md) |
+| [pr-10-compact-unlock-cards-and-ui-polish](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) | Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal | [PROJECT.md](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) |
 
 ## key_manager/ui_assets.py
 
@@ -109,12 +111,14 @@
 |---|---|---|
 | [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
 | [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
+| [pr-10-compact-unlock-cards-and-ui-polish](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) | Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal | [PROJECT.md](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) |
 
 ## tests/test_server.py
 
 | Project | Scope | Context |
 |---|---|---|
 | [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
+| [pr-10-compact-unlock-cards-and-ui-polish](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) | Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal | [PROJECT.md](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) |
 
 ## tests/test_ui_assets.py
 
@@ -122,6 +126,7 @@
 |---|---|---|
 | [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
 | [pr-09-one-click-unlock-ux](../pr-09-one-click-unlock-ux/PROJECT.md) | One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix) | [PROJECT.md](../pr-09-one-click-unlock-ux/PROJECT.md) |
+| [pr-10-compact-unlock-cards-and-ui-polish](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) | Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal | [PROJECT.md](../pr-10-compact-unlock-cards-and-ui-polish/PROJECT.md) |
 
 ## native/macos/**
 
