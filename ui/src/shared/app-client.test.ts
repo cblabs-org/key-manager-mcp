@@ -271,7 +271,7 @@ describe("KeyManagerAppClient", () => {
       content: [{ type: "text", text: JSON.stringify(statePayload) }],
     });
     const state = await client.fetchVaultState();
-    expect(state).toEqual(statePayload);
+    expect(state).toEqual({ ...statePayload, manifest_yaml: "" });
 
     stub.callServerTool.mockResolvedValueOnce({
       structuredContent: { result: JSON.stringify(unlockPayload) },
@@ -786,15 +786,18 @@ describe("Vault v2 Zod schemas and presence-slot helpers", () => {
       total_count: 0,
     });
     expect(legacyState.vault_security).toBeUndefined();
+    expect(legacyState.manifest_yaml).toBe("");
 
     const v2OpenVault = OpenVaultPayloadSchema.parse({
       services: [v2Svc],
       unlocked_count: 1,
       total_count: 1,
+      manifest_yaml: "services:\n  v2-api:\n    type: secret\n",
       vault_security: minimalSec,
       filter: "all",
     });
     expect(v2OpenVault.vault_security?.vault_version).toBe("uninitialized");
+    expect(v2OpenVault.manifest_yaml).toContain("v2-api");
 
     // RequestUnlockPayload / RequestUnlockStructuredSchema alias
     expect(RequestUnlockStructuredSchema).toBe(RequestUnlockPayloadSchema);

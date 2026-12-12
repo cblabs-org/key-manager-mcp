@@ -413,12 +413,14 @@ describe("Background state merge and cooldown calculation", () => {
         services: [lockedHermes, unlockedGithub],
         audit_log: [],
         manifest_path: "/Users/test/.key-manager/manifest.yaml",
+        manifest_yaml: "services: {}\n",
         unlocked_count: 1,
         total_count: 2,
       } satisfies KmAppStatePayload,
     );
+    expect(initial.manifestYaml).toBe("services: {}\n");
 
-    // User opens Unlock drawer on hermes and Extend drawer on github
+    // User opens Details + Unlock drawer on hermes and Extend drawer on github
     const withOpenDrawers = {
       ...initial,
       activeTab: "vault" as const,
@@ -428,6 +430,7 @@ describe("Background state merge and cooldown calculation", () => {
         ...initial.cardStates,
         hermes: {
           ...initial.cardStates.hermes,
+          detailsOpen: true,
           openDrawer: "unlock" as const,
           ttlPreset: "custom",
           customTtl: "2h",
@@ -436,6 +439,7 @@ describe("Background state merge and cooldown calculation", () => {
         },
         github: {
           ...initial.cardStates.github,
+          detailsOpen: true,
           openDrawer: "extend" as const,
           ttlPreset: "8h",
         },
@@ -449,12 +453,15 @@ describe("Background state merge and cooldown calculation", () => {
         services: [lockedHermes, unlockedGithub],
         audit_log: [],
         manifest_path: "/Users/test/.key-manager/manifest.yaml",
+        manifest_yaml: "",
         unlocked_count: 1,
         total_count: 2,
       },
       { applyOpenParams: false },
     );
 
+    expect(afterResync.manifestYaml).toBe("");
+    expect(afterResync.cardStates.hermes.detailsOpen).toBe(true);
     expect(afterResync.cardStates.hermes.openDrawer).toBe("unlock");
     expect(afterResync.cardStates.hermes.ttlPreset).toBe("custom");
     expect(afterResync.cardStates.hermes.customTtl).toBe("2h");
@@ -477,6 +484,7 @@ describe("Background state merge and cooldown calculation", () => {
       ],
       audit_log: [],
       manifest_path: "/Users/test/.key-manager/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 1,
       total_count: 2,
     });
@@ -486,12 +494,14 @@ describe("Background state merge and cooldown calculation", () => {
       cardStates: {
         hermes: {
           ...base.cardStates.hermes,
+          detailsOpen: true,
           openDrawer: "unlock" as const,
           inlineError: "Wrong password",
           cooldownUntilMs: 123456,
         },
         github: {
           ...base.cardStates.github,
+          detailsOpen: true,
           openDrawer: "extend" as const,
         },
       },
@@ -504,13 +514,16 @@ describe("Background state merge and cooldown calculation", () => {
       ],
       audit_log: [],
       manifest_path: "/Users/test/.key-manager/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 1,
       total_count: 2,
     });
 
+    expect(synced.cardStates.hermes.detailsOpen).toBe(false);
     expect(synced.cardStates.hermes.openDrawer).toBeNull();
     expect(synced.cardStates.hermes.inlineError).toBeNull();
     expect(synced.cardStates.hermes.cooldownUntilMs).toBeNull();
+    expect(synced.cardStates.github.detailsOpen).toBe(false);
     expect(synced.cardStates.github.openDrawer).toBeNull();
   });
 
@@ -537,6 +550,7 @@ describe("Background state merge and cooldown calculation", () => {
       services: [sshSvc, secretSvc],
       audit_log: [],
       manifest_path: "/Users/test/.key-manager/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 0,
       total_count: 2,
       filter: null,
@@ -958,12 +972,14 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       services: [v2Secret, v1Secret, extSsh],
       audit_log: [],
       manifest_path: "/tmp/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 0,
       total_count: 3,
       vault_security: v2Sec,
     });
 
     expect(hydrated.vaultSecurity?.vault_version).toBe("v2");
+    expect(hydrated.cardStates.openai.detailsOpen).toBe(false);
     expect(hydrated.cardStates.openai.authMode).toBe("tap");
     expect(hydrated.cardStates.openai.selectedSlotId).toBe("touchid-1");
     expect(hydrated.cardStates["legacy-api"].authMode).toBe("password");
@@ -976,6 +992,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
         ...hydrated.cardStates,
         openai: {
           ...hydrated.cardStates.openai,
+          detailsOpen: true,
           openDrawer: "unlock" as const,
           selectedSlotId: "fido2-1",
           ttlPreset: "custom",
@@ -989,10 +1006,12 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       services: [v2Secret, v1Secret, extSsh],
       audit_log: [],
       manifest_path: "/tmp/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 0,
       total_count: 3,
       vault_security: v2Sec,
     });
+    expect(resynced.cardStates.openai.detailsOpen).toBe(true);
     expect(resynced.cardStates.openai.openDrawer).toBe("unlock");
     expect(resynced.cardStates.openai.authMode).toBe("tap");
     expect(resynced.cardStates.openai.selectedSlotId).toBe("fido2-1");
@@ -1006,6 +1025,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       { fromTap: true },
     );
     expect(afterTapFail.authMode).toBe("password");
+    expect(afterTapFail.detailsOpen).toBe(true);
     expect(afterTapFail.openDrawer).toBe("unlock");
     expect(afterTapFail.busy).toBe(false);
     expect(afterTapFail.busyAction).toBeNull();
@@ -1032,6 +1052,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       services: [svc],
       audit_log: [],
       manifest_path: "/tmp/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 0,
       total_count: 1,
       vault_security: v1Sec,
@@ -1063,6 +1084,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       services: [migratedSvc],
       audit_log: [],
       manifest_path: "/tmp/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 0,
       total_count: 1,
       vault_security: v2Sec,
@@ -1076,6 +1098,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       cardStates: {
         openai: {
           ...normalized.cardStates.openai,
+          detailsOpen: true,
           openDrawer: "unlock" as const,
           authMode: "password" as const,
           ttlPreset: "custom",
@@ -1089,10 +1112,12 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       services: [migratedSvc],
       audit_log: [],
       manifest_path: "/tmp/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 0,
       total_count: 1,
       vault_security: v2Sec,
     });
+    expect(afterBackgroundResync.cardStates.openai.detailsOpen).toBe(true);
     expect(afterBackgroundResync.cardStates.openai.openDrawer).toBe("unlock");
     expect(afterBackgroundResync.cardStates.openai.authMode).toBe("password");
     expect(afterBackgroundResync.cardStates.openai.ttlPreset).toBe("custom");
@@ -1124,14 +1149,16 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       services: [lockedSvc, unlockedSvc],
       audit_log: [],
       manifest_path: "/tmp/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 1,
       total_count: 2,
       vault_security: v2Sec,
     });
 
-    // 1-click locked tap failure from closed card -> opens unlock drawer in password mode, preserves 4h TTL
+    // 1-click locked tap failure from closed card -> expands details + opens unlock drawer in password mode, preserves 4h TTL
     const busyLocked = {
       ...hydrated.cardStates.hermes,
+      detailsOpen: false,
       openDrawer: null,
       busy: true,
       busyAction: "tap" as const,
@@ -1141,6 +1168,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       "Touch ID cancelled by user.",
       { fromTap: true, drawerMode: "unlock", retryAfterSeconds: 15, nowMs: 10_000 },
     );
+    expect(unlockFallback.detailsOpen).toBe(true);
     expect(unlockFallback.openDrawer).toBe("unlock");
     expect(unlockFallback.authMode).toBe("password");
     expect(unlockFallback.busy).toBe(false);
@@ -1150,9 +1178,10 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
     expect(unlockFallback.inlineError).toBe("Touch ID cancelled by user.");
     expect(unlockFallback.cooldownUntilMs).toBe(25_000);
 
-    // 1-click unlocked extend tap failure from closed card -> opens extend drawer, preserves custom 2h30m TTL
+    // 1-click unlocked extend tap failure from closed card -> expands details + opens extend drawer, preserves custom 2h30m TTL
     const busyUnlocked = {
       ...hydrated.cardStates.stripe,
+      detailsOpen: false,
       openDrawer: null,
       busy: true,
       busyAction: "tap" as const,
@@ -1162,6 +1191,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       "Security key tap timed out.",
       { fromTap: true, drawerMode: "extend", nowMs: 20_000 },
     );
+    expect(extendFallback.detailsOpen).toBe(true);
     expect(extendFallback.openDrawer).toBe("extend");
     expect(extendFallback.authMode).toBe("password");
     expect(extendFallback.busy).toBe(false);
@@ -1229,7 +1259,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       status: "unlocked",
     });
 
-    // 1. Locked Touch ID single-slot
+    // 1. Locked Touch ID single-slot -> concise "Unlock" CTA
     const touchIdLockedPlan = resolveCardActionPlan(
       lockedV2,
       { selectedSlotId: "touchid-1", inlineError: null },
@@ -1238,7 +1268,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
     expect(touchIdLockedPlan.tapEligible).toBe(true);
     expect(touchIdLockedPlan.primaryAction).toMatchObject({
       kind: "tap_unlock",
-      label: "Unlock with Touch ID",
+      label: "Unlock",
       waitingLabel: "Waiting for Touch ID...",
     });
     expect(touchIdLockedPlan.secondaryDrawerToggle).toEqual({
@@ -1266,7 +1296,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       isRetry: true,
     });
 
-    // 3. Locked Windows Hello
+    // 3. Locked Windows Hello -> concise "Unlock" CTA
     const winHelloPlan = resolveCardActionPlan(
       lockedV2,
       { selectedSlotId: "win-hello-1", inlineError: null },
@@ -1274,11 +1304,11 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
     );
     expect(winHelloPlan.primaryAction).toMatchObject({
       kind: "tap_unlock",
-      label: "Unlock with Windows Hello",
+      label: "Unlock",
       waitingLabel: "Waiting for Windows Hello...",
     });
 
-    // 4. Unlocked tap-eligible -> 1-click Extend with Touch ID + quiet Options + Lock
+    // 4. Unlocked tap-eligible -> 1-click concise "Extend" + Lock
     const unlockedTapPlan = resolveCardActionPlan(
       unlockedV2,
       { selectedSlotId: "touchid-1", inlineError: null },
@@ -1286,7 +1316,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
     );
     expect(unlockedTapPlan.primaryAction).toMatchObject({
       kind: "tap_extend",
-      label: "Extend with Touch ID",
+      label: "Extend",
       waitingLabel: "Waiting for Touch ID...",
     });
     expect(unlockedTapPlan.secondaryDrawerToggle).toEqual({
@@ -1303,7 +1333,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       isRetry: false,
     });
 
-    // 5. External SSH key (copperdock) -> direct password Unlock, no Try another way
+    // 5. External SSH key (copperdock) -> direct password Unlock, concise Extend alongside Lock
     const externalSshLocked = makeService({
       service: "copperdock",
       type: "ssh",
@@ -1334,7 +1364,7 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       label: "Lock",
     });
     expect(sshUnlockedPlan.secondaryDrawerToggle).toEqual({
-      label: "Extend TTL",
+      label: "Extend",
       drawerKind: "extend",
       quiet: false,
     });

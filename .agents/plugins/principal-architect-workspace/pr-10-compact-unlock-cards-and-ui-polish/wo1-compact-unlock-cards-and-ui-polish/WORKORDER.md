@@ -4,7 +4,7 @@ wo_id: WO-10.1
 pr_id: PR-10
 title: Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal
 complexity: architect
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/server.py
 - ui/**
@@ -27,7 +27,37 @@ verification_command: cd ui && npm run typecheck && npm test && npm run build &&
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: bac80c373131a2a6a779fe014a4f95f58d6cdf098609d4690dc2f1d173dfa838
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_b0db6e4664b2
+  commit_sha: 4342453daabffd36f6034ca41dd6ef2b73614217
+  files_modified:
+  - key_manager/server.py
+  - key_manager/ui_dist/unlock-card.html
+  - key_manager/ui_dist/vault.html
+  - tests/test_server.py
+  - tests/test_ui_assets.py
+  - ui/src/shared/app-client.test.ts
+  - ui/src/shared/types.ts
+  - ui/src/styles/tokens.css
+  - ui/src/styles/unlock-card.css
+  - ui/src/styles/vault.css
+  - ui/src/unlock-card/state.test.ts
+  - ui/src/unlock-card/views.ts
+  - ui/src/vault/cards.ts
+  - ui/src/vault/dialogs.ts
+  - ui/src/vault/main.ts
+  - ui/src/vault/state.test.ts
+  - ui/src/vault/state.ts
+  - ui/src/vault/ttl-picker.ts
+  verification_summary: 'cd ui && npm run typecheck && npm test && npm run build &&
+    cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m
+    pytest -v: ============================= 651 passed in 35.17s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-10.1 — Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal
@@ -132,4 +162,11 @@ Polish the Vault Console and Inline Unlock Card MCP Apps and add non-secret `man
 - [ ] `pa wo verify WO-10.1` succeeds cleanly
 
 ## Completion Report
-<!-- Populated by pa-engineer upon completion -->
+
+- **Summary:** Implemented all WO-10.1 UI polish and `manifest_yaml` viewer items: added `[hidden] { display: none !important; }` in `tokens.css`; refactored Vault Console header to a single `Security & Slots` button plus a single contextual action button (`Set Up Vault v2` / `Migrate to v2` / `Unseal`); added non-secret `manifest_yaml` to `_build_vault_state` (`key_manager/server.py`) and `KmAppStatePayloadSchema` (`ui/src/shared/types.ts`) with a read-only `View manifest.yaml` modal in `ui/src/vault/dialogs.ts` (`Copy Path`, `Copy YAML`, `<pre><code>`, optional `Open in Editor`); redesigned Vault service cards (`ui/src/vault/cards.ts`, `ui/src/vault/state.ts`, `ui/src/vault/ttl-picker.ts`, `ui/src/styles/vault.css`) with concise `Unlock`/`Extend` + inline TTL `<select>`, 1-click `Details ▾` disclosure, `Other Unlock Methods`, right-aligned `Delete` in `Utilities & Danger`, and automatic tap-failure expansion with Master Password focus; and aligned Inline Unlock Card (`ui/src/unlock-card/views.ts`, `ui/src/styles/unlock-card.css`) to `Unlock`/`Extend` + `.uc-tap-inline-row` + quiet `Try another way` and switch-back controls.
+- **Decisions made:**
+  - Placed a single inline TTL picker (`createTtlPicker({ inline: true })`) on the collapsed card face and read it from both 1-click tap actions and the expanded `Other Unlock Methods` password/alt-tap handlers, avoiding duplicate TTL selectors on the same card and keeping TTL selections synchronized.
+  - Restored keyboard focus to `.vault-details-toggle` when `replaceChild` replaces a card solely due to `Details ▾` toggling (`data-drawer-open` unchanged), while focusing `input[type="password"]` only when `data-drawer-open` transitions from `"false"` to `"true"` (never on `Details ▾` inspection or 30s resyncs).
+  - Updated `KmAppStatePayload` test fixtures in `ui/src/vault/state.test.ts`, `ui/src/unlock-card/state.test.ts`, and `ui/src/shared/app-client.test.ts` for `manifest_yaml: z.string().optional().default("")` strictness under `tsc --noEmit`.
+- **Dead ends:** None encountered.
+- **Verification:** `cd ui && npm run typecheck && npm test && npm run build` (57/57 Vitest tests passed, singlefile `vault.html` & `unlock-card.html` rebuilt) and `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v` (651/651 Pytest tests passed).

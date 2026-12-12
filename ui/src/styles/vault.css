@@ -189,10 +189,38 @@
 
 .vault-card-header {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+}
+
+.vault-card-header-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-inline-size: 0;
+  flex: 1 1 auto;
+}
+
+.vault-details-toggle {
+  flex: none;
+  color: var(--color-text-secondary);
+}
+
+.vault-details-toggle[aria-expanded="true"] {
+  background: var(--color-background-tertiary);
+  color: var(--color-text-primary);
+}
+
+.vault-details-chevron {
+  display: inline-block;
+  transition: transform 140ms ease;
+}
+
+.vault-details-toggle[aria-expanded="true"] .vault-details-chevron {
+  transform: rotate(180deg);
 }
 
 .vault-card-title {
@@ -215,6 +243,12 @@
   font-size: 13px;
   color: var(--color-text-secondary);
   overflow-wrap: anywhere;
+}
+
+.vault-card-desc--truncated {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .vault-meta {
@@ -409,6 +443,94 @@
 
 .vault-ttl-picker-row .km-input {
   flex: 1 1 110px;
+}
+
+.vault-ttl-picker--inline {
+  gap: 4px;
+}
+
+.vault-ttl-picker--inline .vault-ttl-picker-row {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.km-select--compact,
+.km-input--compact {
+  width: auto;
+  min-block-size: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.vault-ttl-picker--inline .km-select--compact {
+  flex: 0 0 auto;
+  min-inline-size: 74px;
+}
+
+.vault-ttl-picker--inline .km-input--compact {
+  flex: 0 1 105px;
+  min-inline-size: 80px;
+}
+
+.vault-details-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--color-border-secondary);
+}
+
+.vault-utilities-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--color-border-secondary);
+}
+
+.vault-delete-btn {
+  margin-inline-start: auto;
+}
+
+/* Read-only manifest.yaml modal */
+.vault-manifest-path-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vault-manifest-path {
+  flex: 1 1 200px;
+  min-inline-size: 0;
+}
+
+.vault-manifest-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vault-manifest-feedback {
+  margin-inline-start: auto;
+}
+
+.vault-manifest-pre {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--km-radius-md);
+  background: var(--color-background-secondary);
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow: auto;
+  max-block-size: min(55vh, 460px);
+  white-space: pre;
+  tab-size: 2;
 }
 
 /* Empty State */
@@ -886,8 +1008,14 @@
 
 @media (pointer: coarse) {
   .vault-try-another-btn,
+  .vault-details-toggle,
   .vault-alt-tap-buttons .btn {
     min-block-size: 40px;
+  }
+
+  .km-select--compact,
+  .km-input--compact {
+    min-block-size: 36px;
   }
 }
 
@@ -908,21 +1036,26 @@
     outline: 2px solid Highlight;
   }
 
-  .vault-try-another-btn {
+  .vault-try-another-btn,
+  .vault-details-toggle {
     border: 1px solid ButtonBorder;
   }
 
-  .vault-try-another-btn[aria-expanded="true"] {
+  .vault-try-another-btn[aria-expanded="true"],
+  .vault-details-toggle[aria-expanded="true"] {
     outline: 2px solid Highlight;
   }
 
-  .vault-alt-tap-section {
+  .vault-alt-tap-section,
+  .vault-details-panel,
+  .vault-utilities-row {
     border-block-start-color: CanvasText;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .vault-card {
+  .vault-card,
+  .vault-details-chevron {
     transition-duration: 0.01ms !important;
   }
 }

@@ -6,12 +6,13 @@ import {
   getTtlUrgency,
 } from "../shared/ttl";
 import {
-  formatTapUnlockCta,
+  formatTapWaitingLabel,
   formatUseTapInsteadLabel,
   isValidServiceName,
   resolvePrimaryTapSlot,
   type AddServiceInput,
   type ImportSecretInput,
+  type KeySlotSummary,
   type ServiceSummary,
   type ServiceType,
 } from "../shared/types";
@@ -30,7 +31,6 @@ import {
 import {
   buildLockedCliCommand,
   buildUnknownCliHint,
-  formatTapWaitingLabel,
   getCooldownRemainingSeconds,
   resolveEffectiveTtl,
   resolveTapEligibility,
@@ -42,6 +42,51 @@ import {
   type UnlockAuthMode,
   type UnlockCardState,
 } from "./state";
+
+function createTapSwitchBackButtons(
+  eligibility: TapEligibility,
+  activeSlot: KeySlotSummary | null,
+  busy: boolean,
+  onSelectTap: (slotId: string | null) => void,
+): HTMLElement[] {
+  if (!eligibility.canTap) {
+    return [];
+  }
+  const orderedSlots = activeSlot
+    ? [
+        activeSlot,
+        ...eligibility.availableSlots.filter(
+          (s) => s.slot_id !== activeSlot.slot_id,
+        ),
+      ]
+    : eligibility.availableSlots;
+  if (orderedSlots.length === 0) {
+    const fallbackBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-ghost btn-sm uc-auth-toggle",
+        disabled: busy,
+      },
+      formatUseTapInsteadLabel(null),
+    );
+    fallbackBtn.addEventListener("click", () => onSelectTap(null));
+    return [fallbackBtn];
+  }
+  return orderedSlots.map((slot) => {
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-ghost btn-sm uc-auth-toggle",
+        disabled: busy,
+      },
+      formatUseTapInsteadLabel(slot),
+    );
+    btn.addEventListener("click", () => onSelectTap(slot.slot_id));
+    return btn;
+  });
+}
 
 export interface UnlockCardCallbacks {
   onTtlChange: (ttlPreset: string, customTtl: string) => void;
@@ -518,9 +563,7 @@ function renderLockedUnlockForm(
         disabled: state.busy || cooldownSec > 0,
         dataset: { ucSubmitUnlock: "true" },
       },
-      state.busy
-        ? formatTapWaitingLabel(currentSlot)
-        : formatTapUnlockCta(currentSlot, "unlock"),
+      state.busy ? formatTapWaitingLabel(currentSlot) : "Unlock",
     );
 
     const slotField =
@@ -535,9 +578,6 @@ function renderLockedUnlockForm(
                 eligibility.availableSlots.find((s) => s.slot_id === slotId) ??
                 currentSlot;
               currentSlot = next;
-              if (!state.busy) {
-                submitBtn.textContent = formatTapUnlockCta(currentSlot, "unlock");
-              }
               callbacks.onSlotChange(slotId);
             },
           })
@@ -567,15 +607,13 @@ function renderLockedUnlockForm(
         noValidate: true,
         ariaLabel: `Unlock ${entry.service}`,
       },
-      el("div", { className: "uc-tap-primary-row" }, submitBtn),
       el(
         "div",
-        {
-          className: slotField ? "uc-tap-row uc-tap-row--multi" : "uc-tap-row",
-        },
+        { className: "uc-tap-inline-row" },
+        submitBtn,
         ttlField.container,
-        slotField?.container ?? null,
       ),
+      slotField?.container ?? null,
       tapStatusEl,
       el(
         "div",
@@ -628,23 +666,18 @@ function renderLockedUnlockForm(
     state.busy ? "Unlocking..." : "Unlock",
   );
 
-  const useTapBtn = eligibility.canTap
-    ? el(
-        "button",
-        {
-          type: "button",
-          className: "btn btn-ghost btn-sm uc-auth-toggle",
-          disabled: state.busy,
-        },
-        formatUseTapInsteadLabel(activeSlot),
-      )
-    : null;
-  if (useTapBtn) {
-    useTapBtn.addEventListener("click", () => {
+  const switchTapBtns = createTapSwitchBackButtons(
+    eligibility,
+    activeSlot,
+    state.busy,
+    (slotId) => {
       pwField.clear();
+      if (slotId) {
+        callbacks.onSlotChange(slotId);
+      }
       callbacks.onAuthModeChange("tap");
-    });
-  }
+    },
+  );
 
   const fallbackHint = eligibility.fallbackReason
     ? el("p", { className: "km-hint uc-inline-hint" }, eligibility.fallbackReason)
@@ -659,7 +692,7 @@ function renderLockedUnlockForm(
     },
     fallbackHint,
     el("div", { className: "uc-unlock-row" }, pwField.container, ttlField.container),
-    el("div", { className: "uc-actions" }, submitBtn, useTapBtn, copyCliBtn),
+    el("div", { className: "uc-actions" }, submitBtn, ...switchTapBtns, copyCliBtn),
     !eligibility.isV2 ? createV2UpgradeTip(vaultSecurity) : null,
     feedback.element,
   );
@@ -869,13 +902,11 @@ function renderUnlockedView(
           "button",
           {
             type: "submit",
-            className: "btn btn-sm btn-primary",
+            className: "btn btn-primary uc-tap-primary-btn",
             disabled: state.busy || cooldownSec > 0,
             dataset: { ucSubmitUnlock: "true" },
           },
-          state.busy
-            ? formatTapWaitingLabel(currentSlot)
-            : formatTapUnlockCta(currentSlot, "extend"),
+          state.busy ? formatTapWaitingLabel(currentSlot) : "Extend",
         );
 
         const slotField =
@@ -891,12 +922,6 @@ function renderUnlockedView(
                       (s) => s.slot_id === slotId,
                     ) ?? currentSlot;
                   currentSlot = next;
-                  if (!state.busy) {
-                    applyTapBtn.textContent = formatTapUnlockCta(
-                      currentSlot,
-                      "extend",
-                    );
-                  }
                   callbacks.onSlotChange(slotId);
                 },
               })
@@ -934,19 +959,15 @@ function renderUnlockedView(
           errorBanner,
           el(
             "div",
-            {
-              className: slotField
-                ? "uc-tap-row uc-tap-row--multi"
-                : "uc-tap-row",
-            },
+            { className: "uc-tap-inline-row" },
+            applyTapBtn,
             ttlField.container,
-            slotField?.container ?? null,
           ),
+          slotField?.container ?? null,
           tapStatusEl,
           el(
             "div",
-            { className: "uc-actions" },
-            applyTapBtn,
+            { className: "uc-secondary-actions" },
             usePwBtn,
             cancelBtn,
           ),
@@ -993,23 +1014,18 @@ function renderUnlockedView(
           state.busy ? "Applying..." : "Apply TTL",
         );
 
-        const useTapBtn = eligibility.canTap
-          ? el(
-              "button",
-              {
-                type: "button",
-                className: "btn btn-ghost btn-sm uc-auth-toggle",
-                disabled: state.busy,
-              },
-              formatUseTapInsteadLabel(activeSlot),
-            )
-          : null;
-        if (useTapBtn) {
-          useTapBtn.addEventListener("click", () => {
+        const switchTapBtns = createTapSwitchBackButtons(
+          eligibility,
+          activeSlot,
+          state.busy,
+          (slotId) => {
             pwField.clear();
+            if (slotId) {
+              callbacks.onSlotChange(slotId);
+            }
             callbacks.onAuthModeChange("tap");
-          });
-        }
+          },
+        );
 
         cancelBtn.addEventListener("click", () => {
           pwField.clear();
@@ -1040,7 +1056,7 @@ function renderUnlockedView(
             pwField.container,
             ttlField.container,
           ),
-          el("div", { className: "uc-actions" }, applyBtn, useTapBtn, cancelBtn),
+          el("div", { className: "uc-actions" }, applyBtn, ...switchTapBtns, cancelBtn),
         );
 
         form.addEventListener("submit", (event) => {

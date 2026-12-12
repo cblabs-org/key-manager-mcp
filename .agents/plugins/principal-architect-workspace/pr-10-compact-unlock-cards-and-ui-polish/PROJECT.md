@@ -31,9 +31,9 @@ work_orders:
   slug: wo1-compact-unlock-cards-and-ui-polish
   title: Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: 4342453daabffd36f6034ca41dd6ef2b73614217
 ---
 
 # PR-10 — Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal

@@ -446,10 +446,14 @@ def _build_vault_state(
     del filter, focus_service
     services = [_service_summary(svc) for svc in manifest.list_services()]
     unlocked_count = sum(1 for item in services if item["status"] == "unlocked")
+    manifest_yaml = (
+        manifest.path.read_text(encoding="utf-8") if manifest.path.is_file() else ""
+    )
     return {
         "services": services,
         "audit_log": audit_log.recent(),
         "manifest_path": str(manifest.path),
+        "manifest_yaml": manifest_yaml,
         "unlocked_count": unlocked_count,
         "total_count": len(services),
         "vault_security": _vault_security_summary(),

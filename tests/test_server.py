@@ -511,6 +511,7 @@ def test_open_vault_returns_structured_content_and_empty_call(isolated_server):
     assert sc["filter"] == "unlocked"
     assert sc["focus_service"] == "demo-api"
     assert sc["manifest_path"] == str(isolated_server.manifest.path)
+    assert sc["manifest_yaml"] == isolated_server.manifest.path.read_text(encoding="utf-8")
     assert len(sc["audit_log"]) == 1
     assert sc["audit_log"][0]["target"] == "GET /v1/ping"
     assert set(sc["vault_security"].keys()) == EXPECTED_VAULT_SECURITY_KEYS
@@ -651,16 +652,40 @@ def test_km_app_tools_reject_non_ui_clients(
 # ---------------------------------------------------------------------------
 def test_km_app_state_returns_state_without_filter(isolated_server):
     """km_app_state returns non-secret vault state and vault_security for UI clients."""
-    del isolated_server
     data = json.loads(asyncio.run(server.km_app_state(ctx=_ui_ctx())))
     assert "services" in data
     assert "audit_log" in data
     assert "manifest_path" in data
+    assert data["manifest_yaml"] == isolated_server.manifest.path.read_text(encoding="utf-8")
     assert "vault_security" in data
     assert set(data["vault_security"].keys()) == EXPECTED_VAULT_SECURITY_KEYS
     assert "filter" not in data
     assert "focus_service" not in data
     assert data["total_count"] == 4
+
+
+def test_vault_state_manifest_yaml_handles_missing_file_without_leaking_secrets(isolated_server):
+    """manifest_yaml returns actual non-secret YAML when present and '' when missing."""
+    isolated_server.vault.store("demo-api", b"super-secret-do-not-leak", "pw")
+    isolated_server.store.load("demo-api", b"super-secret-do-not-leak", 3600)
+
+    expected_yaml = isolated_server.manifest.path.read_text(encoding="utf-8")
+    assert "demo-api" in expected_yaml
+
+    open_res = asyncio.run(server.open_vault())
+    assert open_res.structured_content["manifest_yaml"] == expected_yaml
+    assert "super-secret-do-not-leak" not in json.dumps(open_res.structured_content)
+
+    state_res = json.loads(asyncio.run(server.km_app_state(ctx=_ui_ctx())))
+    assert state_res["manifest_yaml"] == expected_yaml
+    assert "super-secret-do-not-leak" not in json.dumps(state_res)
+
+    isolated_server.manifest.path.unlink()
+    missing_open = asyncio.run(server.open_vault())
+    assert missing_open.structured_content["manifest_yaml"] == ""
+
+    missing_state = json.loads(asyncio.run(server.km_app_state(ctx=_ui_ctx())))
+    assert missing_state["manifest_yaml"] == ""
 
 
 def test_km_app_unlock_secret_rate_limit_and_password_ttl_extension(isolated_server):

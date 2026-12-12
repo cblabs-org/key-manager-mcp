@@ -142,6 +142,7 @@ export const KmAppStatePayloadSchema = z.object({
     .string()
     .nullish()
     .transform((v) => v ?? ""),
+  manifest_yaml: z.string().optional().default(""),
   unlocked_count: z.number().int().nonnegative(),
   total_count: z.number().int().nonnegative(),
   vault_security: optionalFromNull(VaultSecuritySummarySchema),

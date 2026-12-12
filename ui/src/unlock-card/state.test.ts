@@ -415,6 +415,7 @@ describe("Unlock Card state transitions & rate-limit error handling", () => {
       ],
       audit_log: [],
       manifest_path: "/tmp/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 0,
       total_count: 1,
     };
@@ -930,6 +931,7 @@ describe("Vault v2 Tap Eligibility, Fallback, and Passwordless Validation", () =
       services: [makeService({ status: "unlocked", vault_format: "v2" })],
       audit_log: [],
       manifest_path: "/tmp/manifest.yaml",
+      manifest_yaml: "",
       unlocked_count: 1,
       total_count: 1,
       vault_security: makeV2Security({

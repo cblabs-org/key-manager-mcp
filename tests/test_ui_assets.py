@@ -289,11 +289,16 @@ def test_built_v2_bundles_include_compiled_v2_tool_bindings_and_no_storage():
             f"unlock-card.html missing v2 tool binding {tool_name}"
         )
 
-    # Both bundles must ship the compiled Google-auth least-friction fallback flow.
+    # Both bundles must ship the compiled [hidden] override, Details/View manifest.yaml, and Try another way.
     for filename, html in (("vault.html", vault_html), ("unlock-card.html", unlock_card_html)):
-        assert "Try another way" in html, (
-            f"{filename} missing compiled 'Try another way' least-friction unlock flow"
+        assert "[hidden]{display:none!important}" in html, (
+            f"{filename} missing compiled [hidden]{{display:none!important}} CSS rule"
         )
+    assert "View manifest.yaml" in vault_html, "vault.html missing 'View manifest.yaml' modal trigger"
+    assert "Details" in vault_html, "vault.html missing 'Details' card disclosure"
+    assert "Try another way" in unlock_card_html, (
+        "unlock-card.html missing compiled 'Try another way' least-friction unlock flow"
+    )
 
     # Neither compiled bundle may reference blocked browser storage APIs.
     for filename, html in (("vault.html", vault_html), ("unlock-card.html", unlock_card_html)):

@@ -1,4 +1,4 @@
-import { el } from "../shared/dom";
+import { copyToClipboard, el } from "../shared/dom";
 import {
   formatTapUnlockCta,
   getEnrolledAvailableTapSlots,
@@ -20,6 +20,13 @@ import {
 } from "./state";
 import { createPasswordInput, createTtlPicker } from "./ttl-picker";
 
+export interface ManifestDialogOptions {
+  manifestPath: string;
+  manifestYaml: string;
+  canOpenInEditor: boolean;
+  onOpenInEditor?: () => Promise<boolean | void>;
+}
+
 export interface VaultDialogsCallbacks {
   onAddService: (payload: AddServiceInput) => Promise<KmAppMutatePayload>;
   onImportSecret: (payload: ImportSecretInput) => Promise<KmAppMutatePayload>;
@@ -36,6 +43,7 @@ export interface VaultDialogsController {
     vaultSecurity?: VaultSecuritySummary | null,
   ) => void;
   openDeleteDialog: (service: ServiceSummary) => void;
+  openManifestDialog: (options: ManifestDialogOptions) => void;
 }
 
 export function createVaultDialogs(
@@ -1276,7 +1284,170 @@ export function createVaultDialogs(
   );
   deleteDialog.appendChild(deleteForm);
 
-  hostContainer.replaceChildren(addDialog, importDialog, deleteDialog);
+  // -------------------------------------------------------------------------
+  // 4. Read-Only manifest.yaml Viewer <dialog>
+  // -------------------------------------------------------------------------
+  const manifestDialog = el("dialog", {
+    id: "dialog-view-manifest",
+    className: "km-dialog km-dialog--wide",
+    ariaLabelledby: "manifest-dialog-title",
+  });
+
+  let manifestCurrentPath = "";
+  let manifestCurrentYaml = "";
+  let manifestOpenEditorHandler: (() => Promise<boolean | void>) | undefined;
+  let manifestFeedbackTimer: number | undefined;
+
+  const manifestTitle = el(
+    "h1",
+    { id: "manifest-dialog-title", className: "km-dialog-title" },
+    "manifest.yaml (Read-Only)",
+  );
+  const manifestCloseBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      ariaLabel: "Close manifest.yaml viewer",
+    },
+    "Close",
+  );
+
+  const manifestPathCode = el(
+    "code",
+    { className: "vault-code vault-manifest-path" },
+    "",
+  );
+  const manifestCopyPathBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm" },
+    "Copy Path",
+  );
+  const manifestCopyYamlBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm" },
+    "Copy YAML",
+  );
+  const manifestOpenEditorBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm", hidden: true },
+    "Open in Editor",
+  );
+  const manifestFeedbackEl = el("span", {
+    className: "km-hint vault-manifest-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const manifestEmptyHint = el(
+    "p",
+    { className: "km-hint", hidden: true },
+    "manifest.yaml does not exist yet or is empty. Add a service to populate it.",
+  );
+  const manifestCodeEl = el("code", null, "");
+  const manifestPreEl = el(
+    "pre",
+    {
+      className: "vault-manifest-pre",
+      role: "region",
+      ariaLabel: "manifest.yaml contents",
+      tabIndex: 0,
+    },
+    manifestCodeEl,
+  );
+
+  const showManifestFeedback = (text: string): void => {
+    if (manifestFeedbackTimer !== undefined) {
+      window.clearTimeout(manifestFeedbackTimer);
+      manifestFeedbackTimer = undefined;
+    }
+    manifestFeedbackEl.textContent = text;
+    manifestFeedbackEl.hidden = false;
+    manifestFeedbackTimer = window.setTimeout(() => {
+      manifestFeedbackEl.textContent = "";
+      manifestFeedbackEl.hidden = true;
+      manifestFeedbackTimer = undefined;
+    }, 2500);
+  };
+
+  manifestCopyPathBtn.addEventListener("click", async () => {
+    if (!manifestCurrentPath) return;
+    const ok = await copyToClipboard(manifestCurrentPath);
+    showManifestFeedback(ok ? "Copied path" : "Clipboard unavailable");
+  });
+
+  manifestCopyYamlBtn.addEventListener("click", async () => {
+    const ok = await copyToClipboard(manifestCurrentYaml);
+    showManifestFeedback(ok ? "Copied YAML" : "Clipboard unavailable");
+  });
+
+  manifestOpenEditorBtn.addEventListener("click", async () => {
+    if (!manifestOpenEditorHandler) return;
+    manifestOpenEditorBtn.disabled = true;
+    try {
+      const result = await manifestOpenEditorHandler();
+      if (result === false) {
+        manifestOpenEditorBtn.hidden = true;
+      }
+    } finally {
+      manifestOpenEditorBtn.disabled = false;
+    }
+  });
+
+  const manifestFooterCloseBtn = el(
+    "button",
+    { type: "button", className: "btn btn-primary", autofocus: true },
+    "Close",
+  );
+  const closeManifest = (): void => {
+    manifestDialog.close("close");
+  };
+  manifestCloseBtn.addEventListener("click", closeManifest);
+  manifestFooterCloseBtn.addEventListener("click", closeManifest);
+  manifestDialog.addEventListener("close", () => {
+    if (manifestFeedbackTimer !== undefined) {
+      window.clearTimeout(manifestFeedbackTimer);
+      manifestFeedbackTimer = undefined;
+    }
+    manifestFeedbackEl.textContent = "";
+    manifestFeedbackEl.hidden = true;
+    manifestDialog.returnValue = "";
+  });
+
+  manifestDialog.appendChild(
+    el("div", { className: "km-dialog-header" }, manifestTitle, manifestCloseBtn),
+  );
+  manifestDialog.appendChild(
+    el(
+      "div",
+      { className: "km-dialog-body vault-form-stack" },
+      el(
+        "div",
+        { className: "vault-manifest-path-row" },
+        el("span", { className: "km-label" }, "Path"),
+        manifestPathCode,
+        manifestCopyPathBtn,
+      ),
+      el(
+        "div",
+        { className: "vault-manifest-toolbar" },
+        manifestCopyYamlBtn,
+        manifestOpenEditorBtn,
+        manifestFeedbackEl,
+      ),
+      manifestEmptyHint,
+      manifestPreEl,
+    ),
+  );
+  manifestDialog.appendChild(
+    el("div", { className: "km-dialog-footer" }, manifestFooterCloseBtn),
+  );
+
+  hostContainer.replaceChildren(
+    addDialog,
+    importDialog,
+    deleteDialog,
+    manifestDialog,
+  );
 
   return {
     openAddDialog: (vaultSecurity?: VaultSecuritySummary | null) => {
@@ -1339,6 +1510,30 @@ export function createVaultDialogs(
         deleteDialog.showModal();
       }
       deleteCancelBtn.focus();
+    },
+    openManifestDialog: (options: ManifestDialogOptions) => {
+      manifestCurrentPath = options.manifestPath;
+      manifestCurrentYaml = options.manifestYaml;
+      manifestOpenEditorHandler = options.onOpenInEditor;
+
+      manifestPathCode.textContent = options.manifestPath || "manifest.yaml";
+      manifestCopyPathBtn.disabled = !options.manifestPath;
+      manifestCopyYamlBtn.disabled = options.manifestYaml.length === 0;
+      manifestOpenEditorBtn.hidden = !(
+        options.canOpenInEditor && Boolean(options.onOpenInEditor)
+      );
+      manifestFeedbackEl.textContent = "";
+      manifestFeedbackEl.hidden = true;
+
+      const hasYaml = options.manifestYaml.trim().length > 0;
+      manifestEmptyHint.hidden = hasYaml;
+      manifestPreEl.hidden = !hasYaml;
+      manifestCodeEl.textContent = options.manifestYaml;
+
+      if (!manifestDialog.open) {
+        manifestDialog.showModal();
+      }
+      manifestFooterCloseBtn.focus();
     },
   };
 }

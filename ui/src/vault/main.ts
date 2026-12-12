@@ -108,15 +108,15 @@ async function main(): Promise<void> {
     "Syncing...",
   );
 
-  const securityPrimaryBtn = el(
+  const securitySlotsBtn = el(
     "button",
     { type: "button", className: "btn btn-sm", hidden: true },
     "Security & Slots",
   );
-  const securitySecondaryBtn = el(
+  const securityActionBtn = el(
     "button",
-    { type: "button", className: "btn btn-sm", hidden: true },
-    "Security & Slots",
+    { type: "button", className: "btn btn-sm btn-primary", hidden: true },
+    "Set Up Vault v2",
   );
   const refreshBtn = el(
     "button",
@@ -128,10 +128,10 @@ async function main(): Promise<void> {
     { type: "button", className: "btn btn-sm btn-primary" },
     "+ Add Service",
   );
-  const openManifestBtn = el(
+  const viewManifestBtn = el(
     "button",
     { type: "button", className: "btn btn-sm", hidden: true },
-    "Open manifest.yaml",
+    "View manifest.yaml",
   );
   const lockAllBtn = el(
     "button",
@@ -153,11 +153,11 @@ async function main(): Promise<void> {
     el(
       "div",
       { className: "vault-header-actions" },
-      securityPrimaryBtn,
-      securitySecondaryBtn,
+      securitySlotsBtn,
+      securityActionBtn,
       refreshBtn,
       addServiceBtn,
-      openManifestBtn,
+      viewManifestBtn,
       lockAllBtn,
     ),
   );
@@ -654,8 +654,7 @@ async function main(): Promise<void> {
   // -------------------------------------------------------------------------
   // Render Coordinator
   // -------------------------------------------------------------------------
-  let securityPrimaryAction: "init" | "migrate" | "security" | "unseal" =
-    "security";
+  let contextualActionMode: "init" | "migrate" | "unseal" | null = null;
 
   function render(): void {
     // Header controls
@@ -668,19 +667,20 @@ async function main(): Promise<void> {
     securityDialogs.syncSecurity(sec);
     if (!sec) {
       securityBadge.hidden = true;
-      securityPrimaryBtn.hidden = true;
-      securitySecondaryBtn.hidden = true;
+      securitySlotsBtn.hidden = true;
+      securityActionBtn.hidden = true;
+      contextualActionMode = null;
       setupCalloutEl.hidden = true;
     } else if (sec.vault_version === "uninitialized") {
       securityBadge.hidden = false;
       securityBadge.className = "badge badge-warning";
       securityBadge.textContent = "Vault v2 Not Set Up";
-      securityPrimaryBtn.hidden = false;
-      securityPrimaryBtn.className = "btn btn-sm btn-primary";
-      securityPrimaryBtn.textContent = "Set Up Vault v2";
-      securityPrimaryBtn.disabled = !state.isConnected;
-      securityPrimaryAction = "init";
-      securitySecondaryBtn.hidden = true;
+
+      securitySlotsBtn.hidden = true;
+      securityActionBtn.hidden = false;
+      securityActionBtn.textContent = "Set Up Vault v2";
+      securityActionBtn.disabled = !state.isConnected;
+      contextualActionMode = "init";
 
       setupCalloutEl.hidden = state.setupBannerDismissed;
       setupCalloutText.textContent =
@@ -698,19 +698,14 @@ async function main(): Promise<void> {
         legacyCount > 0
           ? `Legacy v1 (${legacyCount} to migrate)`
           : "Legacy v1 Vault";
-      securityPrimaryBtn.hidden = false;
-      securityPrimaryBtn.className = "btn btn-sm btn-primary";
-      securityPrimaryBtn.textContent = "Migrate to v2";
-      securityPrimaryBtn.disabled = !state.isConnected;
-      securityPrimaryAction = "migrate";
 
-      if (sec.vault_version === "v2") {
-        securitySecondaryBtn.hidden = false;
-        securitySecondaryBtn.textContent = "Security & Slots";
-        securitySecondaryBtn.disabled = !state.isConnected;
-      } else {
-        securitySecondaryBtn.hidden = true;
-      }
+      securitySlotsBtn.hidden = sec.vault_version !== "v2";
+      securitySlotsBtn.disabled = !state.isConnected;
+
+      securityActionBtn.hidden = false;
+      securityActionBtn.textContent = "Migrate to v2";
+      securityActionBtn.disabled = !state.isConnected;
+      contextualActionMode = "migrate";
 
       setupCalloutEl.hidden = state.setupBannerDismissed;
       setupCalloutText.textContent =
@@ -725,26 +720,21 @@ async function main(): Promise<void> {
         sec.session_mode === "password_session_plus_tap" &&
         !sec.session_unsealed;
       securityBadge.hidden = false;
+      securitySlotsBtn.hidden = false;
+      securitySlotsBtn.disabled = !state.isConnected;
+
       if (isSealed) {
         securityBadge.className = "badge badge-warning";
         securityBadge.textContent = "Session Sealed";
-        securityPrimaryBtn.hidden = false;
-        securityPrimaryBtn.className = "btn btn-sm btn-primary";
-        securityPrimaryBtn.textContent = "Unseal";
-        securityPrimaryBtn.disabled = !state.isConnected;
-        securityPrimaryAction = "unseal";
-        securitySecondaryBtn.hidden = false;
-        securitySecondaryBtn.textContent = "Security & Slots";
-        securitySecondaryBtn.disabled = !state.isConnected;
+        securityActionBtn.hidden = false;
+        securityActionBtn.textContent = "Unseal";
+        securityActionBtn.disabled = !state.isConnected;
+        contextualActionMode = "unseal";
       } else {
         securityBadge.className = "badge badge-success";
         securityBadge.textContent = summarizeV2SecurityBadge(sec);
-        securityPrimaryBtn.hidden = false;
-        securityPrimaryBtn.className = "btn btn-sm";
-        securityPrimaryBtn.textContent = "Security & Slots";
-        securityPrimaryBtn.disabled = !state.isConnected;
-        securityPrimaryAction = "security";
-        securitySecondaryBtn.hidden = true;
+        securityActionBtn.hidden = true;
+        contextualActionMode = null;
       }
       setupCalloutEl.hidden = true;
     }
@@ -752,8 +742,8 @@ async function main(): Promise<void> {
     loadingPill.hidden = !state.isLoading;
     refreshBtn.disabled = state.isLoading || !state.isConnected;
     addServiceBtn.disabled = !state.isConnected;
-    openManifestBtn.hidden =
-      !state.manifestPath || state.auxPaneFileUnsupported || !state.isConnected;
+    viewManifestBtn.hidden = !state.manifestPath;
+    viewManifestBtn.disabled = !state.isConnected;
     lockAllBtn.disabled =
       state.unlockedCount === 0 || lockAllBusy || !state.isConnected;
     lockAllBtn.textContent = lockAllBusy ? "Locking..." : "Lock All";
@@ -812,6 +802,42 @@ async function main(): Promise<void> {
       state,
       getCapabilities(),
       {
+        onToggleDetails: (service) => {
+          const prev = state.cardStates[service];
+          if (!prev) return;
+          const svc = state.services.find((s) => s.service === service);
+          const currentlyExpanded = prev.detailsOpen || prev.openDrawer !== null;
+          if (currentlyExpanded) {
+            state = {
+              ...state,
+              cardStates: {
+                ...state.cardStates,
+                [service]: {
+                  ...prev,
+                  detailsOpen: false,
+                  openDrawer: null,
+                  inlineError: null,
+                  authMode:
+                    svc && isServiceTapEligible(svc, state.vaultSecurity)
+                      ? "tap"
+                      : prev.authMode,
+                },
+              },
+            };
+          } else {
+            state = {
+              ...state,
+              cardStates: {
+                ...state.cardStates,
+                [service]: {
+                  ...prev,
+                  detailsOpen: true,
+                },
+              },
+            };
+          }
+          render();
+        },
         onToggleDrawer: (service, kind: DrawerKind) => {
           const prev = state.cardStates[service];
           if (!prev) return;
@@ -828,6 +854,7 @@ async function main(): Promise<void> {
               ...state.cardStates,
               [service]: {
                 ...prev,
+                detailsOpen: kind !== null,
                 openDrawer: kind,
                 authMode: nextAuthMode,
                 inlineError: kind === null ? null : prev.inlineError,
@@ -898,6 +925,7 @@ async function main(): Promise<void> {
                     ...curr,
                     busy: false,
                     busyAction: null,
+                    detailsOpen: false,
                     openDrawer: null,
                     authMode: canTap ? "tap" : "password",
                     inlineError: null,
@@ -988,6 +1016,7 @@ async function main(): Promise<void> {
                     ...curr,
                     busy: false,
                     busyAction: null,
+                    detailsOpen: false,
                     openDrawer: null,
                     authMode: canTap ? "tap" : "password",
                     inlineError: null,
@@ -1067,6 +1096,7 @@ async function main(): Promise<void> {
                   ...curr,
                   busy: false,
                   busyAction: null,
+                  detailsOpen: false,
                   openDrawer: null,
                   inlineError: res.ok ? null : res.error,
                 },
@@ -1198,22 +1228,22 @@ async function main(): Promise<void> {
     });
   }
 
-  securityPrimaryBtn.addEventListener("click", () => {
-    if (securityPrimaryAction === "init") {
+  securitySlotsBtn.addEventListener("click", () => {
+    securityDialogs.openSecuritySlotsDialog(state.vaultSecurity);
+  });
+
+  securityActionBtn.addEventListener("click", () => {
+    if (contextualActionMode === "init") {
       securityDialogs.openSetupWizard(state.vaultSecurity, "init");
-    } else if (securityPrimaryAction === "migrate") {
+    } else if (contextualActionMode === "migrate") {
       securityDialogs.openSetupWizard(state.vaultSecurity, "migrate");
-    } else {
+    } else if (contextualActionMode === "unseal") {
       securityDialogs.openSecuritySlotsDialog(state.vaultSecurity);
     }
   });
 
-  securitySecondaryBtn.addEventListener("click", () => {
-    securityDialogs.openSecuritySlotsDialog(state.vaultSecurity);
-  });
-
   setupCalloutActionBtn.addEventListener("click", () => {
-    if (securityPrimaryAction === "migrate") {
+    if (contextualActionMode === "migrate") {
       securityDialogs.openSetupWizard(state.vaultSecurity, "migrate");
     } else {
       securityDialogs.openSetupWizard(state.vaultSecurity, "init");
@@ -1233,19 +1263,29 @@ async function main(): Promise<void> {
     dialogs.openAddDialog(state.vaultSecurity);
   });
 
-  openManifestBtn.addEventListener("click", async () => {
+  viewManifestBtn.addEventListener("click", () => {
     if (!state.manifestPath) return;
-    const res = await client.toggleAuxPaneFile(state.manifestPath);
-    if (!res.ok) {
-      if (res.unsupported || res.isError) {
-        state = { ...state, auxPaneFileUnsupported: true };
-        render();
-        return;
-      }
-      if (res.error) {
-        setGlobalBanner("warning", res.error);
-      }
-    }
+    dialogs.openManifestDialog({
+      manifestPath: state.manifestPath,
+      manifestYaml: state.manifestYaml,
+      canOpenInEditor: !state.auxPaneFileUnsupported && state.isConnected,
+      onOpenInEditor: async () => {
+        if (!state.manifestPath) return false;
+        const res = await client.toggleAuxPaneFile(state.manifestPath);
+        if (!res.ok) {
+          if (res.unsupported || res.isError) {
+            state = { ...state, auxPaneFileUnsupported: true };
+            render();
+            return false;
+          }
+          if (res.error) {
+            setGlobalBanner("warning", res.error);
+          }
+          return false;
+        }
+        return true;
+      },
+    });
   });
 
   lockAllBtn.addEventListener("click", async () => {

@@ -52,6 +52,7 @@ export const FILTER_PILLS: ReadonlyArray<{ id: FilterPill; label: string }> = [
 const PILL_IDS = new Set<string>(FILTER_PILLS.map((pill) => pill.id));
 
 export interface ServiceCardUiState {
+  detailsOpen: boolean;
   openDrawer: DrawerKind;
   ttlPreset: string;
   customTtl: string;
@@ -73,6 +74,7 @@ export interface VaultState {
   services: ServiceSummary[];
   auditLog: AuditEvent[];
   manifestPath: string;
+  manifestYaml: string;
   unlockedCount: number;
   totalCount: number;
   vaultSecurity: VaultSecuritySummary | null;
@@ -174,6 +176,7 @@ export function createCardUiState(
     ? resolvePrimaryTapSlot(vaultSecurity)
     : null;
   return {
+    detailsOpen: false,
     openDrawer: null,
     ttlPreset: initialTtl.ttlPreset,
     customTtl: initialTtl.customTtl,
@@ -224,7 +227,7 @@ export interface CardActionPlan {
   alternativeTapSlots: KeySlotSummary[];
   primaryAction: CardPrimaryAction;
   secondaryDrawerToggle: {
-    label: "Try another way" | "Options" | "Extend TTL";
+    label: "Try another way" | "Options" | "Extend";
     drawerKind: "unlock" | "extend";
     quiet: boolean;
   } | null;
@@ -290,7 +293,7 @@ export function resolveCardActionPlan(
         alternativeTapSlots,
         primaryAction: {
           kind: "tap_extend",
-          label: formatTapUnlockCta(activeSlot, "extend"),
+          label: "Extend",
           waitingLabel: formatTapWaitingLabel(activeSlot),
           slot: activeSlot,
         },
@@ -319,7 +322,7 @@ export function resolveCardActionPlan(
       alternativeTapSlots: [],
       primaryAction: { kind: "lock", label: "Lock" },
       secondaryDrawerToggle: {
-        label: "Extend TTL",
+        label: "Extend",
         drawerKind: "extend",
         quiet: false,
       },
@@ -369,7 +372,7 @@ export function resolveCardActionPlan(
       alternativeTapSlots,
       primaryAction: {
         kind: "tap_unlock",
-        label: formatTapUnlockCta(activeSlot, "unlock"),
+        label: "Unlock",
         waitingLabel: formatTapWaitingLabel(activeSlot),
         slot: activeSlot,
       },
@@ -410,6 +413,7 @@ export function createInitialVaultState(): VaultState {
     services: [],
     auditLog: [],
     manifestPath: "",
+    manifestYaml: "",
     unlockedCount: 0,
     totalCount: 0,
     vaultSecurity: null,
@@ -572,6 +576,7 @@ export function mergeVaultPayload(
     if (!prev) {
       nextCardStates[svc.service] = createCardUiState(svc, nextVaultSecurity);
     } else {
+      let detailsOpen = prev.detailsOpen ?? false;
       let openDrawer = prev.openDrawer;
       let inlineError = prev.inlineError;
       let cooldownUntilMs = prev.cooldownUntilMs;
@@ -580,10 +585,12 @@ export function mergeVaultPayload(
 
       if (svc.status === "unlocked" && openDrawer === "unlock") {
         openDrawer = null;
+        detailsOpen = false;
         inlineError = null;
         cooldownUntilMs = null;
       } else if (svc.status === "locked" && openDrawer === "extend") {
         openDrawer = null;
+        detailsOpen = false;
         inlineError = null;
       }
 
@@ -604,6 +611,7 @@ export function mergeVaultPayload(
 
       nextCardStates[svc.service] = {
         ...prev,
+        detailsOpen,
         openDrawer,
         authMode,
         selectedSlotId,
@@ -663,6 +671,10 @@ export function mergeVaultPayload(
     services: payload.services,
     auditLog: payload.audit_log,
     manifestPath: payload.manifest_path || state.manifestPath,
+    manifestYaml:
+      typeof payload.manifest_yaml === "string"
+        ? payload.manifest_yaml
+        : state.manifestYaml,
     unlockedCount: payload.unlocked_count,
     totalCount: payload.total_count,
     vaultSecurity: nextVaultSecurity,
@@ -702,6 +714,7 @@ export function applyCardUnlockFailure(
     ...cardState,
     busy: false,
     busyAction: null,
+    detailsOpen: options.fromTap ? true : cardState.detailsOpen,
     openDrawer: options.fromTap
       ? (options.drawerMode ?? cardState.openDrawer ?? "unlock")
       : cardState.openDrawer,

@@ -211,6 +211,25 @@
   gap: 6px;
 }
 
+.uc-tap-inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.uc-tap-inline-row .uc-tap-primary-btn {
+  flex: 1 1 130px;
+  width: auto;
+  min-block-size: 36px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.uc-tap-inline-row .uc-ttl-field {
+  flex: 0 1 150px;
+}
+
 .uc-tap-primary-btn {
   width: 100%;
   min-block-size: 40px;
