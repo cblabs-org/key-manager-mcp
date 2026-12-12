@@ -19,8 +19,8 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: e10ed06897ade5a63853a0afb86e15ba2f2ef3ceff2471f27e1a51c9c136f952
-status: PLANNED
-approved_at: null
+status: APPROVED
+approved_at: '2026-12-12T22:48:19.732077Z'
 github_pr: null
 work_orders:
 - id: WO-11.1
@@ -60,5 +60,16 @@ work_orders:
 - **Subagent Dispatch Workaround:** Dispatch Engineers and the Cold-Firewall Auditor using `TypeName: "self"` with leading newline + canonical spawn headers (`PA_ROLE: engineer` / `PA_ROLE: auditor`, `WO_ID`, `PR_ID: PR-11`, `PROGRAMME_ID: prog-vault-v2-system-auth`).
 
 ## 3. Implementation Plan & Work Order Breakdown
+
+PR-11 is scoped to a single mechanical Work Order (`WO-11.1`) touching `ui/src/vault/main.ts`, `ui/src/vault/audit-table.ts`, and the rebuilt `key_manager/ui_dist/vault.html`:
+
+| Work Order | Slug | Complexity | Scope & Key Deliverables |
+|---|---|---|---|
+| `WO-11.1` | `wo1-rename-activity-log` | `mechanical` | Rename `"Audit Log"` tab label to `"Activity Log"` in `ui/src/vault/main.ts`; update toolbar `ariaLabel`, search label, table `<caption>`, and empty/filtered-empty state copy in `ui/src/vault/audit-table.ts` to reflect session-scoped activity; preserve internal wire keys (`audit_log`, `AuditEvent`) and DOM IDs/CSS classes; rebuild `key_manager/ui_dist/vault.html` and pass TypeScript, Vitest, and Pytest verification. |
+
+### Execution Order & Verification
+1. Lock `WO-11.1` via `pa pr approve-plan PR-11` and branch `pr-11-rename-activity-log/wo1-rename-activity-log`.
+2. Execute `WO-11.1` via Tier 3 Engineer (`Model: "inherit"`), verifying with `cd ui && npm run typecheck && npm test && npm run build && cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v` and stamping receipt via `pa wo verify WO-11.1`.
+3. Fast-forward `feat/pr-11-rename-activity-log`, open/sync GitHub PR, run Step 6A Cold-Firewall Audit (`Model: "inherit"`), and graduate via `pa pr graduate PR-11`.
 
 ## 4. Outcome & Session Log
