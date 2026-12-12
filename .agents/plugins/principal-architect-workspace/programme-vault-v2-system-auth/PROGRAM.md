@@ -94,6 +94,24 @@ prs:
   - modern-web-guidance
   status: GRADUATED
   github_pr: null
+- id: PR-10
+  slug: pr-10-compact-unlock-cards-and-ui-polish
+  title: Compact Unlock-Ready Cards, [hidden] CSS Fix & Read-Only Manifest Modal
+  branch: feat/pr-10-compact-unlock-cards-and-ui-polish
+  base_branch: feat/pr-09-one-click-unlock-ux
+  depends_on:
+  - PR-09
+  allowed_modules:
+  - key_manager/server.py
+  - ui/**
+  - key_manager/ui_dist/**
+  - tests/test_server.py
+  - tests/test_ui_assets.py
+  required_skills:
+  - mcp-app-development
+  - modern-web-guidance
+  status: PLANNED
+  github_pr: null
 ---
 
 # Vault v2 Envelope Encryption, System Biometric/FIDO2 2FA & Security Hardening
