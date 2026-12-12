@@ -21,7 +21,7 @@ charter:
   charter_hash: e10ed06897ade5a63853a0afb86e15ba2f2ef3ceff2471f27e1a51c9c136f952
 status: STAGED_FOR_AUDIT
 approved_at: '2026-12-12T22:48:19.732077Z'
-github_pr: null
+github_pr: 10
 work_orders:
 - id: WO-11.1
   slug: wo1-rename-activity-log
