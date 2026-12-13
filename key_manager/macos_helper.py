@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 __all__ = [
+    "DEFAULT_CODESIGN_PATH",
     "DEFAULT_SWIFTC_PATH",
     "HELPER_BINARY_NAME",
     "HELPER_SHA256_NAME",
@@ -44,6 +45,13 @@ __all__ = [
 HELPER_BINARY_NAME = "km-darwin-auth"
 HELPER_SHA256_NAME = "km-darwin-auth.sha256"
 DEFAULT_SWIFTC_PATH = Path("/usr/bin/swiftc")
+DEFAULT_CODESIGN_PATH = Path("/usr/bin/codesign")
+_MACHO_MAGICS = (
+    b"\xcf\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+)
 SWIFT_SOURCE_ENV = "KEY_MANAGER_DARWIN_SWIFT_SRC"
 _MAX_STDERR_CHARS = 2000
 _SECRET_KEYS = ("share_b64",)
@@ -197,11 +205,21 @@ def _write_sidecar(sha_path: Path, source_sha: str, binary_sha: str) -> None:
         raise
 
 
+def _is_macho_binary(path: Path) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            magic = fh.read(4)
+        return magic in _MACHO_MAGICS
+    except OSError:
+        return False
+
+
 def ensure_macos_helper(
     bin_dir: Path | None = None,
     *,
     source_path: Path | None = None,
     swiftc_path: Path | None = None,
+    codesign_path: Path | None = None,
     force: bool = False,
     timeout: float = 90.0,
 ) -> Path:
@@ -250,6 +268,30 @@ def ensure_macos_helper(
         if not tmp_bin.is_file():
             raise HelperBuildError("swiftc reported success but produced no binary")
         os.chmod(tmp_bin, 0o700)
+
+        codesign = Path(codesign_path) if codesign_path is not None else DEFAULT_CODESIGN_PATH
+        if (codesign_path is not None or _is_macho_binary(tmp_bin)) and codesign.is_file() and os.access(codesign, os.X_OK):
+            sign_cmd = [
+                str(codesign),
+                "--force",
+                "--sign",
+                "-",
+                "--options",
+                "runtime",
+                str(tmp_bin),
+            ]
+            try:
+                sign_res = subprocess.run(sign_cmd, capture_output=True, text=True, timeout=15.0)
+            except subprocess.TimeoutExpired as exc:
+                raise HelperBuildError("codesign timed out after 15s") from exc
+            except OSError as exc:
+                raise HelperBuildError(f"Failed to execute codesign: {exc}") from exc
+            if sign_res.returncode != 0:
+                raise HelperBuildError(
+                    f"codesign failed (exit {sign_res.returncode}): {_sanitize_stderr(sign_res.stderr)}"
+                )
+            os.chmod(tmp_bin, 0o700)
+
         source_sha = compute_file_sha256(src)
         binary_sha = compute_file_sha256(tmp_bin)
         os.replace(tmp_bin, bin_path)

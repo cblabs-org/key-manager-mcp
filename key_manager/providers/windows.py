@@ -566,7 +566,10 @@ class WindowsHelloProvider:
             token = self._parse_token(getattr(res, "stdout", ""))
             returncode = getattr(res, "returncode", 1)
             if returncode == 0 and token in ("Available", "0"):
-                return self._status(True, "Windows Hello ready")
+                return self._status(
+                    True,
+                    "Windows Hello ready (recommended: password_session_plus_tap mode for cryptographic session isolation)",
+                )
             detail_token = token or _clean_text(
                 getattr(res, "stderr", ""), f"exit {returncode}"
             )

@@ -89,6 +89,12 @@ describe("TTL calculations & formatting", () => {
     expect(isValidTtlInput("-1h")).toBe(false);
     expect(isValidTtlInput("4h foo")).toBe(false);
     expect(isValidTtlInput("abc")).toBe(false);
+
+    // Bounded by MAX_TTL_SECONDS (7 days = 168h = 604800s)
+    expect(parseDurationSeconds("168h")).toBe(7 * 24 * 3600);
+    expect(parseDurationSeconds(String(7 * 24 * 3600))).toBe(7 * 24 * 3600);
+    expect(parseDurationSeconds("169h")).toBeNull();
+    expect(isValidTtlInput(String(7 * 24 * 3600 + 1))).toBe(false);
   });
 });
 

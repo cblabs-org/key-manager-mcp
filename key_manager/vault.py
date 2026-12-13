@@ -533,7 +533,7 @@ class Vault:
         """Verify ``canonical_manifest_bytes`` against `vault.meta.json` `manifest_mac`."""
         meta = self.load_metadata()
         if meta.manifest_mac is None:
-            return True
+            return False
         expected = self.compute_manifest_mac(
             vmk, meta.vault_id, canonical_manifest_bytes
         )

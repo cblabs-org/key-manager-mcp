@@ -157,12 +157,12 @@ function buildSessionModeRadios(
           el(
             "span",
             { className: "vault-radio-card-title" },
-            "OS Keychain + Tap (Recommended)",
+            "OS Keychain + Tap",
           ),
           el(
             "span",
             { className: "km-hint" },
-            "1-tap Touch ID / FIDO2 across restarts with OS keychain protection.",
+            "1-tap Touch ID / FIDO2 / Windows Hello across restarts. Note: on Windows, DPAPI ties the OS session share to your Windows logon session; Workday Password Session adds cryptographic isolation.",
           ),
         ),
       ),
@@ -1513,9 +1513,16 @@ export function createVaultSecurityDialogs(
       clearSetupValidation();
       populateSetupEnrollProviders(security);
       setupSlotLabelInput.value = "";
-      setupSessionRadios.setSelected(
-        security?.session_mode ?? "keychain_plus_tap",
+      const { available } = getPresenceProviders(security);
+      const hasMacOrFido = available.some(
+        (p) => p.slot_type === "macos_touchid" || p.slot_type === "fido2_hmac",
       );
+      const hasWindowsHelloOnly =
+        !hasMacOrFido && available.some((p) => p.slot_type === "windows_hello");
+      const defaultSessionMode: SessionMode =
+        security?.session_mode ??
+        (hasWindowsHelloOnly ? "password_session_plus_tap" : "keychain_plus_tap");
+      setupSessionRadios.setSelected(defaultSessionMode);
 
       const isAlreadyV2 = security?.vault_version === "v2";
 

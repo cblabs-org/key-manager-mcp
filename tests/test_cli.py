@@ -520,10 +520,10 @@ class TestCLIVaultV2:
         cli.cmd_unlock(parser.parse_args(["unlock", "api-v2", "30m"]))
         assert [c["auth_method"] for c in calls] == ["password"]
 
-    def test_cli_manifest_mutations_clear_stale_v2_manifest_mac(
+    def test_cli_manifest_mutations_require_auth_and_resign_v2_mac(
         self, isolated_cli: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """Regression test (WO-08.5): add, generate, and remove clear stale manifest_mac."""
+        """Regression test: CLI add, generate, and remove authorize & re-sign manifest_mac in v2."""
         from types import SimpleNamespace
 
         from key_manager.platform_sec import zero_bytes
@@ -539,27 +539,41 @@ class TestCLIVaultV2:
         initial_mac = vault.load_metadata().manifest_mac
         assert initial_mac is not None
 
-        # 2. `key-manager add` clears stale manifest_mac so subsequent unlock/verify succeeds
+        # 2. `key-manager add` requires v2 auth, re-signs manifest_mac, and defaults allow_shell=False
+        monkeypatch.setattr(cli.getpass, "getpass", lambda _p="": "master-pw")
         cli.cmd_add(
             parser.parse_args(
                 ["add", "api-svc", "--type", "secret", "--env-var", "API_TOKEN"]
             )
         )
-        assert vault.load_metadata().manifest_mac is None
+        added_mac = vault.load_metadata().manifest_mac
+        assert added_mac is not None and added_mac != initial_mac
+        assert cli._manifest().get_service("api-svc").allow_shell is False
 
-        # Verify & re-sign flow succeeds without manifest_mac mismatch
-        vmk = vault.unlock_vmk_with_password("master-pw")
-        try:
-            canonical = cli._manifest().canonical_bytes()
-            assert vault.verify_manifest_bytes(canonical, vmk) is True
-            resigned_mac = vault.sign_manifest_bytes(canonical, vmk)
-            assert resigned_mac is not None
-            assert vault.load_metadata().manifest_mac == resigned_mac
-            assert vault.verify_manifest_bytes(canonical, vmk) is True
-        finally:
-            zero_bytes(vmk)
+        # Overwrite without --force fails; --force succeeds
+        with pytest.raises(SystemExit):
+            cli.cmd_add(
+                parser.parse_args(
+                    ["add", "api-svc", "--type", "secret", "--env-var", "API_TOKEN"]
+                )
+            )
+        cli.cmd_add(
+            parser.parse_args(
+                [
+                    "add",
+                    "api-svc",
+                    "--type",
+                    "secret",
+                    "--env-var",
+                    "API_TOKEN",
+                    "--allow-shell",
+                    "--force",
+                ]
+            )
+        )
+        assert cli._manifest().get_service("api-svc").allow_shell is True
 
-        # 3. `key-manager generate` clears stale manifest_mac
+        # 3. `key-manager generate` re-signs manifest_mac
         key_path = isolated_cli.parent / "gen_ed25519"
         monkeypatch.setattr(
             cli.subprocess,
@@ -569,29 +583,25 @@ class TestCLIVaultV2:
         cli.cmd_generate(
             parser.parse_args(["generate", "ssh-gen", "--path", str(key_path)])
         )
-        assert vault.load_metadata().manifest_mac is None
+        gen_mac = vault.load_metadata().manifest_mac
+        assert gen_mac is not None and gen_mac != added_mac
 
-        # Re-sign manifest_mac before testing `remove`
-        vmk = vault.unlock_vmk_with_password("master-pw")
-        try:
-            canonical = cli._manifest().canonical_bytes()
-            assert vault.verify_manifest_bytes(canonical, vmk) is True
-            vault.sign_manifest_bytes(canonical, vmk)
-            assert vault.load_metadata().manifest_mac is not None
-        finally:
-            zero_bytes(vmk)
-
-        # 4. `key-manager remove` clears stale manifest_mac
+        # 4. `key-manager remove` re-signs manifest_mac
         cli.cmd_remove(parser.parse_args(["remove", "ssh-gen"]))
-        assert vault.load_metadata().manifest_mac is None
+        rem_mac = vault.load_metadata().manifest_mac
+        assert rem_mac is not None and rem_mac != gen_mac
 
-        # Subsequent verify & re-sign flow succeeds cleanly
+        # Verify manifest_mac is valid under VMK
         vmk = vault.unlock_vmk_with_password("master-pw")
         try:
             canonical = cli._manifest().canonical_bytes()
             assert vault.verify_manifest_bytes(canonical, vmk) is True
-            final_mac = vault.sign_manifest_bytes(canonical, vmk)
-            assert final_mac is not None
-            assert vault.load_metadata().manifest_mac == final_mac
         finally:
             zero_bytes(vmk)
+
+        # 5. Simulate missing/stale manifest_mac -> `key-manager resign-manifest` repairs it
+        meta = vault.load_metadata()
+        meta.manifest_mac = None
+        vault.save_metadata(meta)
+        cli.cmd_resign_manifest(parser.parse_args(["resign-manifest"]))
+        assert vault.load_metadata().manifest_mac == rem_mac

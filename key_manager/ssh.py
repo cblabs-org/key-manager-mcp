@@ -28,7 +28,7 @@ _NATIVE_PATH_CLS = type(Path("."))
 DEFAULT_PRIVATE_SSH_SOCKET = Path.home() / ".key-manager" / "ssh-agent.sock"
 
 _ASKPASS_SCRIPT = "#!/bin/sh\nprintf '%s\\n' \"$KM_SSH_PASSPHRASE\"\n"
-_WIN_ASKPASS_SCRIPT = "@echo off\r\necho %KM_SSH_PASSPHRASE%\r\n"
+_WIN_ASKPASS_SCRIPT = "@echo off\r\nsetlocal EnableDelayedExpansion\r\necho(!KM_SSH_PASSPHRASE!\r\n"
 _PEM_PRIVATE_KEY_BLOCK_RE = re.compile(
     r"-----BEGIN [^\r\n]*PRIVATE KEY-----.*?-----END [^\r\n]*PRIVATE KEY-----",
     re.DOTALL,
@@ -323,6 +323,11 @@ class PrivateSshAgent:
     def is_running(self) -> bool:
         """Return True when the private ssh-agent subprocess is alive."""
         return self._proc is not None and self._proc.poll() is None
+
+    def get_service_pubkeys(self, service: str) -> list[str]:
+        """Return a snapshot of public key lines tracked for ``service``."""
+        with self._lock:
+            return list(self._service_pubkeys.get(service, ()))
 
     def _cleanup_dead_state(self) -> None:
         """Clean up dead subprocess handles and stale temporary socket directories."""

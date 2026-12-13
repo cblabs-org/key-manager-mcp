@@ -25,6 +25,16 @@ enum HelperConst {
     static let defaultSessionLabel = "Key Manager Session Share"
     static let modeLAKeychain = "la_keychain"
     static let modeSEDataProtection = "se_data_protection"
+    static let tapServiceSuffix = ".tap"
+    static let sessionServiceSuffix = ".session"
+}
+
+func isTapAccount(_ account: String) -> Bool {
+    return account.hasSuffix(":tap")
+}
+
+func isSessionAccount(_ account: String) -> Bool {
+    return account.hasSuffix(":session") || account.hasPrefix("fido2-session:")
 }
 
 // MARK: - Memory hygiene
@@ -339,9 +349,15 @@ func actionProbe() -> [String: Any] {
 func actionEnroll(_ req: [String: Any]) throws -> [String: Any] {
     let service = try requireString(req, "keychain_service")
     let account = try requireString(req, "account")
+    if isSessionAccount(account) {
+        throw HelperFailure.invalid("Enroll account must not be a session account")
+    }
     let label = try optionalString(req, "label", default: HelperConst.defaultEnrollLabel)
     let reason = try requireString(req, "reason")
-    let requestedMode = try optionalString(req, "helper_mode", default: HelperConst.modeLAKeychain)
+    let defaultMode = hasDataProtectionEntitlement()
+        ? HelperConst.modeSEDataProtection
+        : HelperConst.modeLAKeychain
+    let requestedMode = try optionalString(req, "helper_mode", default: defaultMode)
     if requestedMode != HelperConst.modeLAKeychain && requestedMode != HelperConst.modeSEDataProtection {
         throw HelperFailure.invalid("Unsupported helper_mode")
     }
@@ -368,70 +384,110 @@ func actionEnroll(_ req: [String: Any]) throws -> [String: Any] {
     let context = freshInteractiveContext()
     try evaluateDeviceOwner(context, reason: reason)
 
+    let tapService = service + HelperConst.tapServiceSuffix
     var mode = HelperConst.modeLAKeychain
     if requestedMode == HelperConst.modeSEDataProtection {
-        if try storeDataProtection(service: service, account: account, label: label, share: share) {
+        if try storeDataProtection(service: tapService, account: account, label: label, share: share) {
             mode = HelperConst.modeSEDataProtection
         }
     }
     if mode == HelperConst.modeLAKeychain {
-        try storeLegacy(service: service, account: account, label: label, share: share)
+        try storeLegacy(service: tapService, account: account, label: label, share: share)
     }
+    // Remove any pre-hardening item stored in the shared legacy namespace.
+    _ = try? deleteItems(service: service, account: account, dataProtection: false)
+    if let _ = try? deleteItems(service: service, account: account, dataProtection: true) {}
     return ["ok": true, "share_b64": share.base64EncodedString(), "helper_mode": mode]
 }
 
 func actionStoreShare(_ req: [String: Any]) throws -> [String: Any] {
     let service = try requireString(req, "keychain_service")
     let account = try requireString(req, "account")
+    if isTapAccount(account) || !isSessionAccount(account) {
+        throw HelperFailure.invalid("store-share only accepts session accounts")
+    }
     let label = try optionalString(req, "label", default: HelperConst.defaultSessionLabel)
     let b64 = try requireString(req, "share_b64")
     var share = try decodeShare(b64)
     defer { zeroData(&share) }
-    try storeLegacy(service: service, account: account, label: label, share: share)
+    let sessionService = service + HelperConst.sessionServiceSuffix
+    try storeLegacy(service: sessionService, account: account, label: label, share: share)
+    _ = try? deleteItems(service: service, account: account, dataProtection: false)
     return ["ok": true]
 }
 
 func actionRequestTap(_ req: [String: Any]) throws -> [String: Any] {
     let service = try requireString(req, "keychain_service")
     let account = try requireString(req, "account")
+    if isSessionAccount(account) {
+        throw HelperFailure.invalid("request-tap cannot access session accounts")
+    }
     let reason = try requireString(req, "reason")
     let mode = try optionalString(req, "helper_mode", default: HelperConst.modeLAKeychain)
     if mode != HelperConst.modeLAKeychain && mode != HelperConst.modeSEDataProtection {
         throw HelperFailure.invalid("Unsupported helper_mode")
     }
 
+    let tapService = service + HelperConst.tapServiceSuffix
+
     if mode == HelperConst.modeSEDataProtection {
         // Keychain enforces .userPresence itself (Secure Enclave-backed ACL).
         let context = freshInteractiveContext()
         context.localizedReason = reason
         do {
-            var share = try copyShare(service: service, account: account, dataProtection: true, context: context)
+            var share = try copyShare(service: tapService, account: account, dataProtection: true, context: context)
             defer { zeroData(&share) }
             return ["ok": true, "share_b64": share.base64EncodedString(), "helper_mode": mode]
         } catch let err as HelperFailure {
-            let fallback = err.osStatus == Int(HelperConst.errSecMissingEntitlementCode)
-                || err.osStatus == Int(errSecItemNotFound)
-            if !fallback { throw err }
-            // Fall through to la_keychain evaluation + lookup.
+            // Only fall through when this binary lacks Data Protection entitlements.
+            if err.osStatus != Int(HelperConst.errSecMissingEntitlementCode) {
+                throw err
+            }
         }
     }
 
     // la_keychain: live presence is verified FIRST, then the item is read.
     let context = freshInteractiveContext()
     try evaluateDeviceOwner(context, reason: reason)
-    var share = try copyShare(service: service, account: account, dataProtection: false, context: context)
-    defer { zeroData(&share) }
-    return ["ok": true, "share_b64": share.base64EncodedString(), "helper_mode": HelperConst.modeLAKeychain]
+    do {
+        var share = try copyShare(service: tapService, account: account, dataProtection: false, context: context)
+        defer { zeroData(&share) }
+        return ["ok": true, "share_b64": share.base64EncodedString(), "helper_mode": HelperConst.modeLAKeychain]
+    } catch let err as HelperFailure {
+        if err.osStatus != Int(errSecItemNotFound) {
+            throw err
+        }
+        // Migrate legacy-namespace tap item ONLY after live user presence succeeded.
+        var legacyShare = try copyShare(service: service, account: account, dataProtection: false, context: context)
+        defer { zeroData(&legacyShare) }
+        try storeLegacy(service: tapService, account: account, label: HelperConst.defaultEnrollLabel, share: legacyShare)
+        _ = try? deleteItems(service: service, account: account, dataProtection: false)
+        return ["ok": true, "share_b64": legacyShare.base64EncodedString(), "helper_mode": HelperConst.modeLAKeychain]
+    }
 }
 
 func actionLoadSession(_ req: [String: Any]) throws -> [String: Any] {
     let service = try requireString(req, "keychain_service")
     let account = try requireString(req, "account")
+    if isTapAccount(account) || !isSessionAccount(account) {
+        throw HelperFailure("access_denied", "load-session cannot access tap shares")
+    }
+    let sessionService = service + HelperConst.sessionServiceSuffix
     let context = LAContext()
     context.interactionNotAllowed = true
-    var share = try copyShare(service: service, account: account, dataProtection: false, context: context)
-    defer { zeroData(&share) }
-    return ["ok": true, "share_b64": share.base64EncodedString()]
+    do {
+        var share = try copyShare(service: sessionService, account: account, dataProtection: false, context: context)
+        defer { zeroData(&share) }
+        return ["ok": true, "share_b64": share.base64EncodedString()]
+    } catch let err as HelperFailure {
+        if err.osStatus != Int(errSecItemNotFound) {
+            throw err
+        }
+        // One-time fallback for session shares written before namespace separation (tap accounts blocked above).
+        var legacyShare = try copyShare(service: service, account: account, dataProtection: false, context: context)
+        defer { zeroData(&legacyShare) }
+        return ["ok": true, "share_b64": legacyShare.base64EncodedString()]
+    }
 }
 
 func actionDelete(_ req: [String: Any]) throws -> [String: Any] {
@@ -457,12 +513,19 @@ func actionDelete(_ req: [String: Any]) throws -> [String: Any] {
     if accounts.isEmpty {
         throw HelperFailure.invalid("Missing required field 'account' or 'accounts'")
     }
+    let services = [
+        service,
+        service + HelperConst.tapServiceSuffix,
+        service + HelperConst.sessionServiceSuffix,
+    ]
     var deleted = 0
-    for account in accounts {
-        deleted += try deleteItems(service: service, account: account, dataProtection: false)
-        // Data Protection keychain: best effort.
-        if let dp = try? deleteItems(service: service, account: account, dataProtection: true) {
-            deleted += dp
+    for svc in services {
+        for account in accounts {
+            deleted += try deleteItems(service: svc, account: account, dataProtection: false)
+            // Data Protection keychain: best effort.
+            if let dp = try? deleteItems(service: svc, account: account, dataProtection: true) {
+                deleted += dp
+            }
         }
     }
     return ["ok": true, "deleted_count": deleted]

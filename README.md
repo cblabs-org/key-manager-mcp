@@ -24,20 +24,21 @@ Agents discover configured services, request time-bounded unlocks through an iso
   - `key-manager migrate` (and the Vault Console migration wizard) verifies all legacy passwords first and upgrades every v1 file atomically to `KMV2\x02`.
 - **Isolated `PrivateSshAgent` (`~/.key-manager/ssh-agent.sock`):**
   - SSH keys unlocked through Key Manager (including vault-managed SSH keys with `ssh_managed_in_vault: true`) are loaded into a dedicated private `ssh-agent` process with `0o600` socket permissions rather than the user's ambient login `SSH_AUTH_SOCK`.
+  - `ssh_command` disables agent forwarding (`ForwardAgent=no`, `ClearAllForwardings=yes`) and pins ephemeral `0o600` public keys with `IdentitiesOnly=yes`.
   - Locking a service or shutting down the server immediately removes the key and cleans up the private agent.
-- **Policy Pinning, Manifest MAC & Command Allowlisting:**
-  - Every unlocked `CredentialEntry` pins an immutable `PinnedPolicy` snapshot and Vault v2 `manifest_mac` (`HMAC-SHA256` over canonical `manifest.yaml`). Any out-of-band edit to `manifest.yaml` after unlock triggers an immediate lock and `policy_mismatch` audit event.
-  - `run_with_credential` supports `allowed_commands` (`--allow-cmd`), switching execution to `shell=False` and enforcing strict executable allowlisting.
+- **Policy Pinning, Fail-Closed Manifest MAC & Direct-Exec Default:**
+  - Every unlocked `CredentialEntry` pins an immutable `PinnedPolicy` snapshot and Vault v2 `manifest_mac` (`HMAC-SHA256` over canonical `manifest.yaml`). Vault v2 fails closed whenever `manifest_mac` is missing or modified (`key-manager resign-manifest` or `km_app_resign_manifest` restores the signature after review).
+  - `run_with_credential` executes directly without a shell (`allow_shell=False`, `shell=False`) by default; shell execution requires explicit opt-in (`--allow-shell` / `allow_shell=True`, only when `allowed_commands` is empty). When `allowed_commands` (`--allow-cmd`) is configured, commands resolve to real executables outside world-writable/temp directories.
   - `confirm_each_use: true` (`--confirm-each-use`) requires a live Touch ID / FIDO2 / Windows Hello tap before every proxy invocation.
 - **System Sleep vs. Display Lock (`lock_on_sleep`):**
   - `SleepMonitor` distinguishes genuine full system sleep/wake from normal display lock / screensaver events.
   - On full system wake, only services with `lock_on_sleep: true` (and the RAM workday session share when `auto_lock_on_system_sleep` is enabled) are auto-locked; other services stay unlocked for their remaining TTL.
-- **Authenticated Local IPC, SSRF Pinning, Rate Limiting & Output Redaction:**
-  - `SocketServer` enforces a per-session `0o600` bearer token (`~/.key-manager/ipc.token`) over `AF_UNIX` (`~/.key-manager/sock`) or loopback `127.0.0.1` TCP (`~/.key-manager/ipc.json`).
+- **Authenticated Local IPC, SSRF Pinning, Rate Limiting, Output Redaction & Persisted Audit Log:**
+  - `SocketServer` enforces a per-session `0o600` bearer token (`~/.key-manager/ipc.token`) across `load`, `unload`, `unload_all`, `status`, and `is_unlocked` over `AF_UNIX` (`~/.key-manager/sock`) or loopback `127.0.0.1` TCP (`~/.key-manager/ipc.json`). All unlock TTLs are bounded to **7 days (`604800s`)**.
   - `UnlockRateLimiter` enforces a **60-second cooldown** after **5 consecutive failed password attempts** (cancelled taps are not penalized).
-  - `authenticated_request` pins scheme + `netloc` to `auth.base_url`, blocks redirects and auth-header overrides, and caps responses at **512 KiB**.
+  - `authenticated_request` pins scheme, `netloc`, and normalized path prefix to `auth.base_url`, blocks redirects and auth-header overrides, and enforces streaming **512 KiB** response limits.
   - `scrub_secrets` redacts raw UTF-8, URL-encoded, form-encoded, Base64, and URL-safe Base64 secret variants from HTTP responses, `stdout`, `stderr`, and errors.
-  - `AuditLog` retains the last **100** sanitized invocations in memory (stripping host/query/userinfo and command arguments).
+  - `AuditLog` retains recent sanitized invocations in memory and appends them to rotated `~/.key-manager/audit.jsonl` (`0o600`, 1 MiB rotation), stripping host/query/userinfo and command arguments.
 
 ---
 
@@ -76,7 +77,7 @@ All `km_app_*` tools declare `meta={"ui": {"visibility": ["app"]}}` and verify t
 - `km_app_lock(service=None, all=False)` — Clear one or all credentials from memory and `PrivateSshAgent`.
 - `km_app_add_service(...)` / `km_app_import_secret(...)` / `km_app_remove_service(...)` — Service registration, v2/v1 secret import, and removal.
 - `km_app_vault_init(...)` / `km_app_vault_migrate(...)` / `km_app_vault_session(...)` — Vault v2 initialization, v1 migration, and workday session management.
-- `km_app_slot_enroll(...)` / `km_app_slot_revoke(...)` / `km_app_change_master_password(...)` — Key slot enrollment/revocation and Master Password rotation.
+- `km_app_slot_enroll(...)` / `km_app_slot_revoke(...)` / `km_app_change_master_password(...)` / `km_app_resign_manifest(...)` — Key slot enrollment/revocation, Master Password rotation, and Vault v2 manifest re-signing.
 
 ---
 
@@ -88,6 +89,8 @@ The `plugin/` directory packages Key Manager as a cross-platform Antigravity plu
 plugin/
 ├── plugin.json                  # Plugin metadata (v0.2.0), logo path, and 3 suggestedPrompts
 ├── mcp_config.json              # Defines mcpServers.vault -> python3 ${PLUGIN_ROOT}/scripts/launch_vault.py
+├── hooks.json                   # PreToolUse security gate matching file, shell, and MCP calls
+├── scripts/pre_tool_gate.py     # Stdlib PreToolUse gate blocking vault/IPC access & env dumps
 ├── scripts/launch_vault.py      # Stdlib-only cross-platform stdio launcher (macOS, Linux, Windows)
 ├── scripts/launch-vault.sh      # POSIX wrapper delegating to launch_vault.py
 ├── assets/logo.svg              # 128x128 dual-theme vault/key emblem
@@ -148,10 +151,11 @@ key-manager lock [<service> | --all]
 key-manager encrypt <service>             # add passphrase to an unprotected SSH key
 key-manager generate <service> [options]  # generate ed25519 or rsa SSH key pair + register
 key-manager remove <service>
+key-manager resign-manifest               # inspect and re-sign manifest.yaml with Master Password
 ```
 
 Common `add` / `generate` options:
-- `add --type secret`: `--env-var <VAR>`, `--base-url <URL>`, `--auth-header <HEADER>` (default `Authorization`), `--auth-prefix <PREFIX>` (default `'Bearer '`), `--description <TEXT>`, `--ttl <TTL>`, `--lock-on-sleep`, `--confirm-each-use`, `--allow-cmd <EXECUTABLE>` (repeatable)
+- `add --type secret`: `--env-var <VAR>`, `--base-url <URL>`, `--auth-header <HEADER>` (default `Authorization`), `--auth-prefix <PREFIX>` (default `'Bearer '`), `--description <TEXT>`, `--ttl <TTL>`, `--lock-on-sleep`, `--confirm-each-use`, `--allow-cmd <EXECUTABLE>` (repeatable), `--allow-shell`, `--force`
 - `add --type ssh`: `--link <KEY_PATH>`, `--ssh-host <HOST>`, `--description <TEXT>`, `--ttl <TTL>`, `--lock-on-sleep`, `--confirm-each-use`
 - `add --type oauth`: `--unlock-command <CMD>`, `--description <TEXT>`, `--ttl <TTL>`
 - `generate`: `--algorithm <ed25519|rsa>` (default `ed25519`), `--path <PATH>` (default `~/.ssh/<service>_ed25519`), `--ssh-host <HOST>`, `--description <TEXT>`, `--ttl <TTL>`

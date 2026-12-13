@@ -38,6 +38,9 @@ SESSION_MODES: frozenset[str] = frozenset(
 DEFAULT_ARGON2_MEMORY_KIB = 65536
 DEFAULT_ARGON2_ITERATIONS = 3
 DEFAULT_ARGON2_LANES = 4
+MAX_ARGON2_MEMORY_KIB = 1_048_576  # 1 GiB
+MAX_ARGON2_ITERATIONS = 64
+MAX_ARGON2_LANES = 16
 ARGON2_SALT_BYTES = 16
 
 GCM_NONCE_BYTES = 12
@@ -93,12 +96,18 @@ class Argon2KdfParams:
             raise ValueError(
                 f"salt_b64 must decode to {ARGON2_SALT_BYTES} bytes (got {len(salt)})"
             )
-        if not _is_int(self.memory_kib) or self.memory_kib < 8:
-            raise ValueError("memory_kib must be an integer >= 8")
-        if not _is_int(self.iterations) or self.iterations < 1:
-            raise ValueError("iterations must be an integer >= 1")
-        if not _is_int(self.lanes) or self.lanes < 1:
-            raise ValueError("lanes must be an integer >= 1")
+        if not _is_int(self.memory_kib) or self.memory_kib < 8 or self.memory_kib > MAX_ARGON2_MEMORY_KIB:
+            raise ValueError(
+                f"memory_kib must be an integer between 8 and {MAX_ARGON2_MEMORY_KIB}"
+            )
+        if not _is_int(self.iterations) or self.iterations < 1 or self.iterations > MAX_ARGON2_ITERATIONS:
+            raise ValueError(
+                f"iterations must be an integer between 1 and {MAX_ARGON2_ITERATIONS}"
+            )
+        if not _is_int(self.lanes) or self.lanes < 1 or self.lanes > MAX_ARGON2_LANES:
+            raise ValueError(
+                f"lanes must be an integer between 1 and {MAX_ARGON2_LANES}"
+            )
         if self.memory_kib < 8 * self.lanes:
             raise ValueError("memory_kib must be >= 8 * lanes for Argon2id")
 

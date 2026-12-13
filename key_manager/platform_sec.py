@@ -69,13 +69,35 @@ def disable_core_dumps() -> bool:
         return False
 
 
+def _resolve_windows_sid() -> str | None:
+    """Resolve the current process user SID via ``whoami /user`` (immune to USERNAME env spoofing)."""
+    try:
+        res = subprocess.run(
+            ["whoami", "/user", "/fo", "csv", "/nh"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        stdout = getattr(res, "stdout", None)
+        if res.returncode == 0 and isinstance(stdout, str) and stdout:
+            for line in stdout.splitlines():
+                parts = [p.strip().strip('"') for p in line.strip().split(",")]
+                if len(parts) >= 2 and parts[-1].startswith("S-1-"):
+                    return parts[-1]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def _apply_windows_acl(path: Path, *, is_dir: bool) -> bool:
     """Restrict a Windows file or directory ACL strictly to the current user."""
     try:
-        username = os.environ.get("USERNAME") or getpass.getuser()
-        if not username:
+        sid = _resolve_windows_sid()
+        principal = f"*{sid}" if sid else getpass.getuser()
+        if not principal:
             return False
-        grant = f"{username}:(OI)(CI)F" if is_dir else f"{username}:F"
+        grant = f"{principal}:(OI)(CI)F" if is_dir else f"{principal}:F"
         result = subprocess.run(
             ["icacls", str(path), "/inheritance:r", "/grant:r", grant],
             capture_output=True,

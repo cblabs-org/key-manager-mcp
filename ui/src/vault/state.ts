@@ -5,12 +5,15 @@ import {
   TTL_PRESETS,
 } from "../shared/ttl";
 import {
+  findRiskyInterpreterCommands,
   formatRetryTapLabel,
   formatTapUnlockCta,
   formatTapWaitingLabel,
   getEnrolledAvailableTapSlots,
   isValidServiceName,
+  parseAllowedCommandsInput,
   resolvePrimaryTapSlot,
+  RISKY_INTERPRETER_COMMANDS,
   type AddServiceInput,
   type AuditEvent,
   type ChangeMasterPasswordInput,
@@ -119,7 +122,7 @@ export function resolveEffectiveTtl(
   if (!candidate || !isValidTtlInput(candidate)) {
     return {
       valid: false,
-      error: "Enter a positive TTL duration such as 30m, 2h30m, or 90s.",
+      error: "Enter a positive TTL up to 7d (such as 30m, 2h30m, or 90s).",
     };
   }
   return { valid: true, ttl: candidate };
@@ -757,29 +760,20 @@ export interface AddServiceFormValues {
   lockOnSleep?: boolean;
   confirmEachUse?: boolean;
   allowedCommandsRaw?: string;
+  allowShell?: boolean;
   sshManagedInVault?: boolean;
+  overwrite?: boolean;
 }
+
+export {
+  findRiskyInterpreterCommands,
+  parseAllowedCommandsInput,
+  RISKY_INTERPRETER_COMMANDS,
+};
 
 export type FormValidationResult<T> =
   | { ok: true; payload: T }
   | { ok: false; fieldErrors: Record<string, string>; summary: string };
-
-/**
- * Split comma- or newline-delimited executable names/paths, trim whitespace,
- * and deduplicate non-empty entries while preserving order.
- */
-export function parseAllowedCommandsInput(raw: string): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const part of raw.split(/[,\r\n]+/)) {
-    const trimmed = part.trim();
-    if (trimmed && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      result.push(trimmed);
-    }
-  }
-  return result;
-}
 
 export interface VaultInitFormValues {
   masterPassword: string;
@@ -1028,16 +1022,24 @@ export function validateAddServiceForm(
   const supportsInlineSecret =
     values.type === "secret" ||
     (values.type === "ssh" && Boolean(values.sshManagedInVault));
+  const hasSecret = supportsInlineSecret && values.secretValue.length > 0;
+  const hasPassword = values.vaultPassword.length > 0;
+  const pwName = isV2 ? "Master Password" : "Vault password";
 
   if (supportsInlineSecret) {
-    const hasSecret = values.secretValue.length > 0;
-    const hasPassword = values.vaultPassword.length > 0;
-    const pwName = isV2 ? "Master Password" : "Vault password";
-
     if (useV2Tap) {
       if (values.unlockImmediately && !hasSecret) {
         fieldErrors.secretValue =
           "Secret value is required when Unlock immediately is checked.";
+      }
+    } else if (isV2) {
+      if (values.unlockImmediately && !hasSecret) {
+        fieldErrors.secretValue =
+          "Secret value is required when Unlock immediately is checked.";
+      }
+      if (!hasPassword) {
+        fieldErrors.vaultPassword =
+          "Master Password is required to sign manifest changes.";
       }
     } else if (values.unlockImmediately && (!hasSecret || !hasPassword)) {
       if (!hasSecret) {
@@ -1053,6 +1055,9 @@ export function validateAddServiceForm(
       fieldErrors.secretValue =
         "Secret value is required when providing a vault password.";
     }
+  } else if (isV2 && !useV2Tap && !hasPassword) {
+    fieldErrors.vaultPassword =
+      "Master Password is required to sign manifest changes.";
   }
 
   const errorKeys = Object.keys(fieldErrors);
@@ -1072,6 +1077,10 @@ export function validateAddServiceForm(
     ttl,
   };
 
+  if (values.overwrite) {
+    payload.overwrite = true;
+  }
+
   if (values.type === "secret") {
     payload.env_var = values.envVar.trim();
     payload.base_url = baseUrl;
@@ -1082,23 +1091,14 @@ export function validateAddServiceForm(
     if (values.secretValue.length > 0) {
       payload.secret_value = values.secretValue;
       payload.unlock_immediately = values.unlockImmediately;
-      if (useV2Tap) {
-        payload.auth_method = "tap";
-        if (v2Context?.slotId) {
-          payload.slot_id = v2Context.slotId;
-        }
-      } else {
-        payload.vault_password = values.vaultPassword;
-        if (isV2) {
-          payload.auth_method = "password";
-        }
-      }
     }
-    if (values.allowedCommandsRaw !== undefined) {
-      const parsedCommands = parseAllowedCommandsInput(values.allowedCommandsRaw);
-      if (parsedCommands.length > 0) {
-        payload.allowed_commands = parsedCommands;
-      }
+    const parsedCommands = values.allowedCommandsRaw
+      ? parseAllowedCommandsInput(values.allowedCommandsRaw)
+      : [];
+    if (parsedCommands.length > 0) {
+      payload.allowed_commands = parsedCommands;
+    } else if (values.allowShell) {
+      payload.allow_shell = true;
     }
   } else if (values.type === "ssh") {
     payload.key_path = values.keyPath.trim();
@@ -1109,20 +1109,24 @@ export function validateAddServiceForm(
     if (values.sshManagedInVault && values.secretValue.length > 0) {
       payload.secret_value = values.secretValue;
       payload.unlock_immediately = values.unlockImmediately;
-      if (useV2Tap) {
-        payload.auth_method = "tap";
-        if (v2Context?.slotId) {
-          payload.slot_id = v2Context.slotId;
-        }
-      } else {
-        payload.vault_password = values.vaultPassword;
-        if (isV2) {
-          payload.auth_method = "password";
-        }
-      }
     }
   } else if (values.type === "oauth") {
     payload.unlock_command = values.unlockCommand.trim();
+  }
+
+  // Vault v2 requires tap or Master Password authorization for all manifest writes.
+  if (isV2) {
+    if (useV2Tap) {
+      payload.auth_method = "tap";
+      if (v2Context?.slotId) {
+        payload.slot_id = v2Context.slotId;
+      }
+    } else {
+      payload.auth_method = "password";
+      payload.vault_password = values.vaultPassword;
+    }
+  } else if (hasSecret) {
+    payload.vault_password = values.vaultPassword;
   }
 
   if (values.lockOnSleep !== undefined) {

@@ -1066,5 +1066,38 @@ describe("Vault v2 Tap Eligibility, Fallback, and Passwordless Validation", () =
         auth_method: "password",
       },
     });
+
+    // Policy fields & Vault v2 auth across SSH/OAuth
+    const v2PolicySecret = validateUnknownRegisterForm(
+      makeDraft({
+        service: "gh-api",
+        allowedCommandsRaw: "gh",
+        allowShell: true,
+        lockOnSleep: true,
+        confirmEachUse: true,
+        unlockImmediately: true,
+      }),
+      { secretValue: "ghp_123", vaultPassword: "" },
+      { isV2: true, authMode: "tap", slotId: "titan-primary" },
+    );
+    expect(v2PolicySecret.ok).toBe(true);
+    if (v2PolicySecret.ok) {
+      expect(v2PolicySecret.payload.allowed_commands).toEqual(["gh"]);
+      expect(v2PolicySecret.payload.allow_shell).toBeUndefined();
+      expect(v2PolicySecret.payload.lock_on_sleep).toBe(true);
+      expect(v2PolicySecret.payload.confirm_each_use).toBe(true);
+    }
+
+    const v2SshMissingPw = validateUnknownRegisterForm(
+      makeDraft({
+        service: "prod-ssh",
+        type: "ssh",
+        keyPath: "~/.ssh/id_ed25519",
+        sshHost: "prod-box",
+      }),
+      { secretValue: "", vaultPassword: "" },
+      { isV2: true, authMode: "password" },
+    );
+    expect(v2SshMissingPw.ok).toBe(false);
   });
 });
