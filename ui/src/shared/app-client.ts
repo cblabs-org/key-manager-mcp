@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/shared/app-client.ts
+ * Description: Zod-validated MCP Apps SDK wrapper (`KeyManagerAppClient`) for
+ *              connecting Vault Console and Unlock Card bundles to host tools.
+ * Exported API: createKeyManagerClient, extractToolPayload, toFileUri, isUnsupportedAuxPaneFileError, KeyManagerAppClient
+ */
+
 import {
   App,
   applyDocumentTheme,

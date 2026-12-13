@@ -1,8 +1,11 @@
 #!/usr/bin/env sh
+# Key Manager MCP (c) 2026 CB Labs
+# https://github.com/matthewmcneill/key-manager-mcp
+# SPDX-License-Identifier: Apache-2.0
+# Module: plugin/scripts/launch-vault.sh
+# Description: POSIX stdio wrapper delegating cleanly to launch_vault.py (or falling back
+#              to a verified key-manager-mcp virtualenv) without emitting stdout noise.
 set -eu
-
-# Launch key_manager.server cleanly over stdio without writing to stdout.
-# Delegates to the cross-platform launch_vault.py helper when python3 is available.
 
 SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
 if [ -f "${SCRIPT_DIR}/launch_vault.py" ]; then

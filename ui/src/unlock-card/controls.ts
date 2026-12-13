@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/unlock-card/controls.ts
+ * Description: Accessible form, password, TTL, slot-selector, and policy badge
+ *              primitives for the inline Unlock Card MCP App.
+ * Exported API: createTextField, createPasswordField, createTtlField, createSlotSelectField, createServiceHeader, createMetadataList, createPolicyBadges, createStatusFeedback
+ */
+
 import { copyToClipboard, el } from "../shared/dom";
 import { TTL_PRESETS } from "../shared/ttl";
 import type {

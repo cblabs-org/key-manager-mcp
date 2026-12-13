@@ -1,9 +1,15 @@
-"""Shared SSH agent lifecycle helpers for key-manager.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/ssh.py
 
-Provides an isolated ``PrivateSshAgent`` subprocess manager, best-effort key
-removal (``ssh-add -d`` / ``ssh-add -D``), in-memory key loading via
-``ssh-add -t <ttl> -``, and ephemeral cross-platform ``SSH_ASKPASS`` key
-loading without ever writing private keys or passphrases to disk.
+Isolated SSH agent lifecycle helpers managing a dedicated ``PrivateSshAgent``
+(``~/.key-manager/ssh-agent.sock`` or Windows named pipe), in-memory key loading,
+ephemeral ``SSH_ASKPASS`` prompts, and service-key public-key lookup.
+
+Exported API Summary:
+  - PrivateSshAgent: Dedicated SSH agent process lifecycle and key tracking manager.
+  - add_ssh_key_with_askpass, add_ssh_key_from_memory, remove_ssh_key, scrub_ssh_text: Key loading/scrubbing helpers.
 """
 
 from __future__ import annotations

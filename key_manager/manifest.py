@@ -1,8 +1,15 @@
-"""Service registry module for key-manager-mcp.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/manifest.py
 
-Reads and writes ~/.key-manager/manifest.yaml which defines what services
-exist and how their credentials are used. The manifest contains ZERO secrets —
-only metadata.
+Service registry module for ``key-manager-mcp`` managing ``~/.key-manager/manifest.yaml``.
+Persists only non-secret metadata, HTTP/SSH endpoints, execution policies, and canonical bytes
+for Vault v2 HMAC verification.
+
+Exported API Summary:
+  - ServiceType, AuthConfig, PinnedPolicy, ServiceConfig, Manifest: Registry models and persistence.
+  - validate_env_var_name, FORBIDDEN_ENV_VARS, FORBIDDEN_ENV_VAR_PREFIXES: Safe env var validation.
 """
 
 from __future__ import annotations

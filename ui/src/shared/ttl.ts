@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/shared/ttl.ts
+ * Description: Duration parsing (bounded to 7 days), countdown formatting, and
+ *              TTL urgency classification shared across UI views.
+ * Exported API: TTL_PRESETS, MAX_TTL_SECONDS, parseDurationSeconds, isValidTtlInput, computeRemainingSeconds, formatCountdown, getTtlUrgency, computeProgressRatio
+ */
+
 export type TtlUrgency = "ok" | "warning" | "danger" | "expired";
 
 export const TTL_PRESETS = ["30m", "1h", "4h", "8h"] as const;

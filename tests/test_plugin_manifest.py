@@ -586,9 +586,9 @@ def _load_launch_vault() -> ModuleType:
 
 
 def test_plugin_version_and_v2_rules_and_launcher_executable():
-    """Verify plugin.json v0.2.0, launch_vault.py executable bit, and v2 rules contract."""
+    """Verify plugin.json v1.0.0, launch_vault.py executable bit, and v2 rules contract."""
     data = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
-    assert data["version"] == "0.2.0"
+    assert data["version"] == "1.0.0"
 
     launcher = PLUGIN_DIR / "scripts" / "launch_vault.py"
     assert launcher.is_file()

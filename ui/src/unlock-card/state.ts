@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/unlock-card/state.ts
+ * Description: Pure state machine, tap-eligibility resolver, and form validators
+ *              for the inline Unlock Card MCP App.
+ * Exported API: parseToolResultToState, resolveTapEligibility, validateUnlockCredentialsForm, validateImportAndUnlockForm, validateUnknownRegisterForm
+ */
+
 import {
   extractToolPayload,
   type ToolResultLike,

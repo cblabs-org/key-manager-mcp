@@ -1,20 +1,14 @@
-"""Full system-sleep wake detection that ignores display sleep and screen lock.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/sleep_monitor.py
 
-``SleepMonitor`` distinguishes a genuine **full system suspend** (e.g. laptop
-lid closed, kernel asleep) from **display sleep / screensaver / screen lock**
-(CPU still running). Only the former fires ``on_wake``.
+Full system-sleep wake detector distinguishing genuine kernel suspend/wake
+(via ``clock_drift`` and Darwin ``kern.waketime``) from display sleep or screen lock.
 
-Detection signals (coalesced into a single :class:`SleepWakeEvent` per tick):
-
-* ``clock_drift`` — wall-clock time advanced substantially more than a clock
-  that pauses during kernel sleep (``CLOCK_UPTIME_RAW`` on Darwin). During
-  display sleep / screen lock both clocks advance together, so no drift.
-* ``kern_waketime`` — Darwin's ``kern.waketime`` sysctl changed, which only
-  happens when the kernel wakes from full system sleep (catches brief sleeps
-  under the drift threshold).
-
-All clocks and the wake-token probe are injectable for deterministic,
-subprocess-free unit tests.
+Exported API Summary:
+  - SleepMonitor, SleepWakeEvent: Background and synchronous sleep/wake detector and event model.
+  - probe_darwin_kern_waketime, default_uptime_clock, default_wall_clock: Clock/wake-token helpers.
 """
 
 from __future__ import annotations

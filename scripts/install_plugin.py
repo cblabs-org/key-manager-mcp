@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
-"""Validate, install, and migrate the Key Manager Antigravity plugin bundle.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: scripts/install_plugin.py
 
-Stdlib-only installer/migration script (Python >= 3.11):
-- Validates `plugin/` against Antigravity plugin loader rules (and optionally
-  invokes `agy plugin validate <dir> --strict` when `agy` is on PATH).
-- Symlinks (or copies with `--copy`) `plugin/` into
-  `~/.gemini/config/plugins/key-manager`.
-- Ensures `~/.local/bin/key-manager` points to `<repo>/.venv/bin/key-manager`
-  without clobbering non-symlink files unless `--force` is given.
-- Safely removes any standalone `"key-manager"` server entry from
-  `~/.gemini/config/mcp_config.json` (with `--dry-run`, unique timestamped
-  `.bak.<YYYYMMDDTHHMMSS>` backup, and atomic mode-preserving write) so two
-  server processes never compete for `~/.key-manager/sock`.
+Stdlib-only validator, installer, and standalone config migrator for the
+``key-manager`` Antigravity plugin bundle (`plugin/`), validating manifests,
+hooks, rules, skills, CLI symlinks, and macOS helper pre-builds.
 
-Never reads or modifies `~/.gemini/config/config.json` or `~/.key-manager/`.
+Exported API Summary:
+  - validate_plugin_bundle, install_plugin_link, install_cli_symlink, ensure_macos_helper, migrate_standalone_mcp_config, main: Plugin lifecycle helpers.
 """
 
 from __future__ import annotations

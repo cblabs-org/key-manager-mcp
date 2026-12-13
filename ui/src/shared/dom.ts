@@ -1,3 +1,12 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/shared/dom.ts
+ * Description: Zero-innerHTML declarative DOM builders and clipboard helpers.
+ * Exported API: el, clearElement, copyToClipboard, ElChild, ElAttrs
+ */
+
 export type ElChild =
   | Node
   | string

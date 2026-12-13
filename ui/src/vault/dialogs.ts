@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/dialogs.ts
+ * Description: Modal dialogs for adding/importing/deleting credential services
+ *              and inspecting/re-signing manifest.yaml in the Vault Console.
+ * Exported API: createVaultDialogs, ManifestDialogOptions, VaultDialogsCallbacks, VaultDialogsController
+ */
+
 import { copyToClipboard, el } from "../shared/dom";
 import {
   formatTapUnlockCta,

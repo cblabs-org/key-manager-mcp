@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/cards.ts
+ * Description: Vault Console service card renderer, signature-diff DOM updater,
+ *              live TTL ticker, and 1-click tap / drawer unlock controls.
+ * Exported API: renderServiceCardsGrid, tickServiceCardCountdowns, ServiceCardsCallbacks
+ */
+
 import { clearElement, el } from "../shared/dom";
 import {
   computeProgressRatio,

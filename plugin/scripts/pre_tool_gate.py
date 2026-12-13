@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Antigravity PreToolUse security gate for Key Manager (`key-manager`).
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: plugin/scripts/pre_tool_gate.py
 
-Strict protojson stdout contract:
-- Output `{"decision": "allow"}` when a tool call passes the security gate.
-- Output `{"decision": "deny", "reason": "..."}` to hard-block forbidden actions.
+Antigravity ``PreToolUse`` security gate protecting ``~/.key-manager/`` vault/IPC state,
+blocking interactive ``key-manager`` CLI invocations and ``run_with_credential`` env dumps,
+and adhering to strict protojson stdout (``{"decision": "allow"}`` / ``{"decision": "deny", "reason": ...}``).
+
+Exported API Summary:
+  - evaluate_hook_payload, main: Hook evaluation engine and CLI entrypoint.
 """
 
 from __future__ import annotations

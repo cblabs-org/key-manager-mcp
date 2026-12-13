@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/main.ts
+ * Description: Entrypoint for the full Key Manager Vault Console (`vault.html`),
+ *              orchestrating state hydration, polling, cards, dialogs, and Activity Log.
+ * Exported API: Bundle entrypoint (auto-initializes on DOM root `#app`).
+ */
+
 import "../styles/tokens.css";
 import "../styles/vault.css";
 import {
@@ -74,7 +84,7 @@ async function main(): Promise<void> {
 
   const client = createKeyManagerClient({
     name: "key-manager-vault",
-    version: "0.1.0",
+    version: "1.0.0",
   });
 
   // -------------------------------------------------------------------------
