@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/state.ts
+ * Description: Pure Vault Console state store, filter/card plan helpers, and form
+ *              validation logic for services, slots, setup, and migration.
+ * Exported API: createInitialVaultState, mergeVaultPayload, resolveCardActionPlan, validateAddServiceForm, validateVaultInitForm, validateVaultMigrateForm
+ */
+
 import {
   computeRemainingSeconds,
   formatCountdown,
@@ -5,12 +15,15 @@ import {
   TTL_PRESETS,
 } from "../shared/ttl";
 import {
+  findRiskyInterpreterCommands,
   formatRetryTapLabel,
   formatTapUnlockCta,
   formatTapWaitingLabel,
   getEnrolledAvailableTapSlots,
   isValidServiceName,
+  parseAllowedCommandsInput,
   resolvePrimaryTapSlot,
+  RISKY_INTERPRETER_COMMANDS,
   type AddServiceInput,
   type AuditEvent,
   type ChangeMasterPasswordInput,
@@ -52,6 +65,7 @@ export const FILTER_PILLS: ReadonlyArray<{ id: FilterPill; label: string }> = [
 const PILL_IDS = new Set<string>(FILTER_PILLS.map((pill) => pill.id));
 
 export interface ServiceCardUiState {
+  detailsOpen: boolean;
   openDrawer: DrawerKind;
   ttlPreset: string;
   customTtl: string;
@@ -73,6 +87,7 @@ export interface VaultState {
   services: ServiceSummary[];
   auditLog: AuditEvent[];
   manifestPath: string;
+  manifestYaml: string;
   unlockedCount: number;
   totalCount: number;
   vaultSecurity: VaultSecuritySummary | null;
@@ -117,7 +132,7 @@ export function resolveEffectiveTtl(
   if (!candidate || !isValidTtlInput(candidate)) {
     return {
       valid: false,
-      error: "Enter a positive TTL duration such as 30m, 2h30m, or 90s.",
+      error: "Enter a positive TTL up to 7d (such as 30m, 2h30m, or 90s).",
     };
   }
   return { valid: true, ttl: candidate };
@@ -174,6 +189,7 @@ export function createCardUiState(
     ? resolvePrimaryTapSlot(vaultSecurity)
     : null;
   return {
+    detailsOpen: false,
     openDrawer: null,
     ttlPreset: initialTtl.ttlPreset,
     customTtl: initialTtl.customTtl,
@@ -224,7 +240,7 @@ export interface CardActionPlan {
   alternativeTapSlots: KeySlotSummary[];
   primaryAction: CardPrimaryAction;
   secondaryDrawerToggle: {
-    label: "Try another way" | "Options" | "Extend TTL";
+    label: "Try another way" | "Options" | "Extend";
     drawerKind: "unlock" | "extend";
     quiet: boolean;
   } | null;
@@ -290,7 +306,7 @@ export function resolveCardActionPlan(
         alternativeTapSlots,
         primaryAction: {
           kind: "tap_extend",
-          label: formatTapUnlockCta(activeSlot, "extend"),
+          label: "Extend",
           waitingLabel: formatTapWaitingLabel(activeSlot),
           slot: activeSlot,
         },
@@ -319,7 +335,7 @@ export function resolveCardActionPlan(
       alternativeTapSlots: [],
       primaryAction: { kind: "lock", label: "Lock" },
       secondaryDrawerToggle: {
-        label: "Extend TTL",
+        label: "Extend",
         drawerKind: "extend",
         quiet: false,
       },
@@ -369,7 +385,7 @@ export function resolveCardActionPlan(
       alternativeTapSlots,
       primaryAction: {
         kind: "tap_unlock",
-        label: formatTapUnlockCta(activeSlot, "unlock"),
+        label: "Unlock",
         waitingLabel: formatTapWaitingLabel(activeSlot),
         slot: activeSlot,
       },
@@ -410,6 +426,7 @@ export function createInitialVaultState(): VaultState {
     services: [],
     auditLog: [],
     manifestPath: "",
+    manifestYaml: "",
     unlockedCount: 0,
     totalCount: 0,
     vaultSecurity: null,
@@ -572,6 +589,7 @@ export function mergeVaultPayload(
     if (!prev) {
       nextCardStates[svc.service] = createCardUiState(svc, nextVaultSecurity);
     } else {
+      let detailsOpen = prev.detailsOpen ?? false;
       let openDrawer = prev.openDrawer;
       let inlineError = prev.inlineError;
       let cooldownUntilMs = prev.cooldownUntilMs;
@@ -580,10 +598,12 @@ export function mergeVaultPayload(
 
       if (svc.status === "unlocked" && openDrawer === "unlock") {
         openDrawer = null;
+        detailsOpen = false;
         inlineError = null;
         cooldownUntilMs = null;
       } else if (svc.status === "locked" && openDrawer === "extend") {
         openDrawer = null;
+        detailsOpen = false;
         inlineError = null;
       }
 
@@ -604,6 +624,7 @@ export function mergeVaultPayload(
 
       nextCardStates[svc.service] = {
         ...prev,
+        detailsOpen,
         openDrawer,
         authMode,
         selectedSlotId,
@@ -663,6 +684,10 @@ export function mergeVaultPayload(
     services: payload.services,
     auditLog: payload.audit_log,
     manifestPath: payload.manifest_path || state.manifestPath,
+    manifestYaml:
+      typeof payload.manifest_yaml === "string"
+        ? payload.manifest_yaml
+        : state.manifestYaml,
     unlockedCount: payload.unlocked_count,
     totalCount: payload.total_count,
     vaultSecurity: nextVaultSecurity,
@@ -702,6 +727,7 @@ export function applyCardUnlockFailure(
     ...cardState,
     busy: false,
     busyAction: null,
+    detailsOpen: options.fromTap ? true : cardState.detailsOpen,
     openDrawer: options.fromTap
       ? (options.drawerMode ?? cardState.openDrawer ?? "unlock")
       : cardState.openDrawer,
@@ -744,29 +770,20 @@ export interface AddServiceFormValues {
   lockOnSleep?: boolean;
   confirmEachUse?: boolean;
   allowedCommandsRaw?: string;
+  allowShell?: boolean;
   sshManagedInVault?: boolean;
+  overwrite?: boolean;
 }
+
+export {
+  findRiskyInterpreterCommands,
+  parseAllowedCommandsInput,
+  RISKY_INTERPRETER_COMMANDS,
+};
 
 export type FormValidationResult<T> =
   | { ok: true; payload: T }
   | { ok: false; fieldErrors: Record<string, string>; summary: string };
-
-/**
- * Split comma- or newline-delimited executable names/paths, trim whitespace,
- * and deduplicate non-empty entries while preserving order.
- */
-export function parseAllowedCommandsInput(raw: string): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const part of raw.split(/[,\r\n]+/)) {
-    const trimmed = part.trim();
-    if (trimmed && !seen.has(trimmed)) {
-      seen.add(trimmed);
-      result.push(trimmed);
-    }
-  }
-  return result;
-}
 
 export interface VaultInitFormValues {
   masterPassword: string;
@@ -1015,16 +1032,24 @@ export function validateAddServiceForm(
   const supportsInlineSecret =
     values.type === "secret" ||
     (values.type === "ssh" && Boolean(values.sshManagedInVault));
+  const hasSecret = supportsInlineSecret && values.secretValue.length > 0;
+  const hasPassword = values.vaultPassword.length > 0;
+  const pwName = isV2 ? "Master Password" : "Vault password";
 
   if (supportsInlineSecret) {
-    const hasSecret = values.secretValue.length > 0;
-    const hasPassword = values.vaultPassword.length > 0;
-    const pwName = isV2 ? "Master Password" : "Vault password";
-
     if (useV2Tap) {
       if (values.unlockImmediately && !hasSecret) {
         fieldErrors.secretValue =
           "Secret value is required when Unlock immediately is checked.";
+      }
+    } else if (isV2) {
+      if (values.unlockImmediately && !hasSecret) {
+        fieldErrors.secretValue =
+          "Secret value is required when Unlock immediately is checked.";
+      }
+      if (!hasPassword) {
+        fieldErrors.vaultPassword =
+          "Master Password is required to sign manifest changes.";
       }
     } else if (values.unlockImmediately && (!hasSecret || !hasPassword)) {
       if (!hasSecret) {
@@ -1040,6 +1065,9 @@ export function validateAddServiceForm(
       fieldErrors.secretValue =
         "Secret value is required when providing a vault password.";
     }
+  } else if (isV2 && !useV2Tap && !hasPassword) {
+    fieldErrors.vaultPassword =
+      "Master Password is required to sign manifest changes.";
   }
 
   const errorKeys = Object.keys(fieldErrors);
@@ -1059,6 +1087,10 @@ export function validateAddServiceForm(
     ttl,
   };
 
+  if (values.overwrite) {
+    payload.overwrite = true;
+  }
+
   if (values.type === "secret") {
     payload.env_var = values.envVar.trim();
     payload.base_url = baseUrl;
@@ -1069,23 +1101,14 @@ export function validateAddServiceForm(
     if (values.secretValue.length > 0) {
       payload.secret_value = values.secretValue;
       payload.unlock_immediately = values.unlockImmediately;
-      if (useV2Tap) {
-        payload.auth_method = "tap";
-        if (v2Context?.slotId) {
-          payload.slot_id = v2Context.slotId;
-        }
-      } else {
-        payload.vault_password = values.vaultPassword;
-        if (isV2) {
-          payload.auth_method = "password";
-        }
-      }
     }
-    if (values.allowedCommandsRaw !== undefined) {
-      const parsedCommands = parseAllowedCommandsInput(values.allowedCommandsRaw);
-      if (parsedCommands.length > 0) {
-        payload.allowed_commands = parsedCommands;
-      }
+    const parsedCommands = values.allowedCommandsRaw
+      ? parseAllowedCommandsInput(values.allowedCommandsRaw)
+      : [];
+    if (parsedCommands.length > 0) {
+      payload.allowed_commands = parsedCommands;
+    } else if (values.allowShell) {
+      payload.allow_shell = true;
     }
   } else if (values.type === "ssh") {
     payload.key_path = values.keyPath.trim();
@@ -1096,20 +1119,24 @@ export function validateAddServiceForm(
     if (values.sshManagedInVault && values.secretValue.length > 0) {
       payload.secret_value = values.secretValue;
       payload.unlock_immediately = values.unlockImmediately;
-      if (useV2Tap) {
-        payload.auth_method = "tap";
-        if (v2Context?.slotId) {
-          payload.slot_id = v2Context.slotId;
-        }
-      } else {
-        payload.vault_password = values.vaultPassword;
-        if (isV2) {
-          payload.auth_method = "password";
-        }
-      }
     }
   } else if (values.type === "oauth") {
     payload.unlock_command = values.unlockCommand.trim();
+  }
+
+  // Vault v2 requires tap or Master Password authorization for all manifest writes.
+  if (isV2) {
+    if (useV2Tap) {
+      payload.auth_method = "tap";
+      if (v2Context?.slotId) {
+        payload.slot_id = v2Context.slotId;
+      }
+    } else {
+      payload.auth_method = "password";
+      payload.vault_password = values.vaultPassword;
+    }
+  } else if (hasSecret) {
+    payload.vault_password = values.vaultPassword;
   }
 
   if (values.lockOnSleep !== undefined) {

@@ -64,6 +64,7 @@ EXPECTED_VAULT_SECURITY_KEYS = {
     "session_expires_at",
     "auto_lock_on_system_sleep",
     "default_tap_slot_id",
+    "manifest_mac_present",
     "providers",
     "slots",
 }
@@ -81,6 +82,7 @@ ALL_KM_APP_TOOLS = [
     "km_app_slot_enroll",
     "km_app_slot_revoke",
     "km_app_change_master_password",
+    "km_app_resign_manifest",
 ]
 
 
@@ -511,6 +513,7 @@ def test_open_vault_returns_structured_content_and_empty_call(isolated_server):
     assert sc["filter"] == "unlocked"
     assert sc["focus_service"] == "demo-api"
     assert sc["manifest_path"] == str(isolated_server.manifest.path)
+    assert sc["manifest_yaml"] == isolated_server.manifest.path.read_text(encoding="utf-8")
     assert len(sc["audit_log"]) == 1
     assert sc["audit_log"][0]["target"] == "GET /v1/ping"
     assert set(sc["vault_security"].keys()) == EXPECTED_VAULT_SECURITY_KEYS
@@ -651,16 +654,40 @@ def test_km_app_tools_reject_non_ui_clients(
 # ---------------------------------------------------------------------------
 def test_km_app_state_returns_state_without_filter(isolated_server):
     """km_app_state returns non-secret vault state and vault_security for UI clients."""
-    del isolated_server
     data = json.loads(asyncio.run(server.km_app_state(ctx=_ui_ctx())))
     assert "services" in data
     assert "audit_log" in data
     assert "manifest_path" in data
+    assert data["manifest_yaml"] == isolated_server.manifest.path.read_text(encoding="utf-8")
     assert "vault_security" in data
     assert set(data["vault_security"].keys()) == EXPECTED_VAULT_SECURITY_KEYS
     assert "filter" not in data
     assert "focus_service" not in data
     assert data["total_count"] == 4
+
+
+def test_vault_state_manifest_yaml_handles_missing_file_without_leaking_secrets(isolated_server):
+    """manifest_yaml returns actual non-secret YAML when present and '' when missing."""
+    isolated_server.vault.store("demo-api", b"super-secret-do-not-leak", "pw")
+    isolated_server.store.load("demo-api", b"super-secret-do-not-leak", 3600)
+
+    expected_yaml = isolated_server.manifest.path.read_text(encoding="utf-8")
+    assert "demo-api" in expected_yaml
+
+    open_res = asyncio.run(server.open_vault())
+    assert open_res.structured_content["manifest_yaml"] == expected_yaml
+    assert "super-secret-do-not-leak" not in json.dumps(open_res.structured_content)
+
+    state_res = json.loads(asyncio.run(server.km_app_state(ctx=_ui_ctx())))
+    assert state_res["manifest_yaml"] == expected_yaml
+    assert "super-secret-do-not-leak" not in json.dumps(state_res)
+
+    isolated_server.manifest.path.unlink()
+    missing_open = asyncio.run(server.open_vault())
+    assert missing_open.structured_content["manifest_yaml"] == ""
+
+    missing_state = json.loads(asyncio.run(server.km_app_state(ctx=_ui_ctx())))
+    assert missing_state["manifest_yaml"] == ""
 
 
 def test_km_app_unlock_secret_rate_limit_and_password_ttl_extension(isolated_server):
@@ -1233,6 +1260,10 @@ def test_ssh_command_passes_double_dash_scrubs_and_audits(
         "ConnectTimeout=10",
         "-o",
         f"IdentityAgent={fake_sock}",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ClearAllForwardings=yes",
         "--",
         "prod-box",
         "uname -a",
@@ -1661,8 +1692,8 @@ def test_v2_manifest_mac_catches_unrelated_manifest_and_meta_tampering_while_all
     )
     assert isolated_server.store.is_unlocked("demo-api") is True
 
-    # Authorized UI add WITHOUT secret_value clears manifest_mac without breaking active demo-api
-    add_no_sec = json.loads(
+    # Authorized UI add without secret_value requires Vault v2 auth & keeps manifest_mac signed
+    add_no_sec_fail = json.loads(
         asyncio.run(
             server.km_app_add_service(
                 service="extra-one",
@@ -1672,7 +1703,21 @@ def test_v2_manifest_mac_catches_unrelated_manifest_and_meta_tampering_while_all
             )
         )
     )
+    assert add_no_sec_fail["ok"] is False
+
+    add_no_sec = json.loads(
+        asyncio.run(
+            server.km_app_add_service(
+                service="extra-one",
+                type="secret",
+                env_var="EXTRA_ONE",
+                vault_password="master-pw",
+                ctx=ctx,
+            )
+        )
+    )
     assert add_no_sec["ok"] is True
+    assert isolated_server.vault.load_metadata().manifest_mac is not None
     ok_after_add1 = json.loads(
         asyncio.run(server.run_with_credential("demo-api", "echo hi"))
     )
@@ -1714,15 +1759,19 @@ def test_v2_manifest_mac_catches_unrelated_manifest_and_meta_tampering_while_all
     )
     assert ok_after_add2["exit_code"] == 0
 
-    # Authorized UI remove_service keeps active demo-api working, and next unlock re-signs MAC
+    # Authorized UI remove_service requires v2 auth, re-signs MAC, and keeps active demo-api working
     rem = json.loads(
         asyncio.run(
             server.km_app_remove_service(
-                service="extra-two", delete_vault_file=True, ctx=ctx
+                service="extra-two",
+                delete_vault_file=True,
+                vault_password="master-pw",
+                ctx=ctx,
             )
         )
     )
     assert rem["ok"] is True
+    assert isolated_server.vault.load_metadata().manifest_mac is not None
     ok_after_rem = json.loads(
         asyncio.run(server.run_with_credential("demo-api", "echo hi"))
     )
@@ -1801,6 +1850,10 @@ def test_run_with_credential_allowed_commands_enforces_shell_false_and_blocks_sp
     captured: list[tuple[Any, bool]] = []
 
     def _fake_run(args, *, shell=False, **_kwargs):
+        if isinstance(args, list) and args and str(args[0]).endswith("sysctl"):
+            return subprocess.CompletedProcess(
+                args=args, returncode=1, stdout="", stderr=""
+            )
         captured.append((args, shell))
         return subprocess.CompletedProcess(
             args=args, returncode=0, stdout="done", stderr=""
@@ -1808,7 +1861,10 @@ def test_run_with_credential_allowed_commands_enforces_shell_false_and_blocks_sp
 
     monkeypatch.setattr(subprocess, "run", _fake_run)
 
-    # 1. Bare allowed command with shell metacharacters passes literal argv with shell=False!
+    # 1. Bare allowed command with shell metacharacters passes resolved binary & literal argv with shell=False!
+    import shutil
+
+    expected_curl = str(Path(shutil.which("curl") or "curl").resolve())
     ok_bare = json.loads(
         asyncio.run(
             server.run_with_credential(
@@ -1818,7 +1874,7 @@ def test_run_with_credential_allowed_commands_enforces_shell_false_and_blocks_sp
     )
     assert ok_bare["exit_code"] == 0
     assert captured[-1] == (
-        ["curl", "-s", "https://api.example.com", ";", "echo", "pwned"],
+        [expected_curl, "-s", "https://api.example.com", ";", "echo", "pwned"],
         False,
     )
 
@@ -2433,18 +2489,20 @@ def test_ssh_disambiguation_linked_v2_passphrase_and_confirm_each_use_on_http_an
             confirm_each_use=True,
         )
     )
-    # Also enable confirm_each_use on http-api
+    # Also enable confirm_each_use on http-api and sign updated manifest_mac
     isolated_server.manifest.get_service("http-api").confirm_each_use = True
     isolated_server.manifest.save()
-    asyncio.run(server._clear_v2_manifest_mac())
 
-    # Store v2 encrypted passphrase for linked key_path service prod-ssh-deploy
+    # Store v2 encrypted passphrase and re-sign manifest
     vmk = isolated_server.vault.unlock_vmk_with_password("master-pw")
     try:
         isolated_server.vault.store_with_vmk(
             "prod-ssh-deploy", b"linked-ssh-passphrase", vmk
         )
         isolated_server.vault.store_with_vmk("http-api", b"http-tok-confirm", vmk)
+        isolated_server.vault.sign_manifest_bytes(
+            isolated_server.manifest.canonical_bytes(), vmk
+        )
     finally:
         from key_manager.platform_sec import zero_bytes
 
@@ -2880,3 +2938,355 @@ def test_server_ipc_unlock_action_enforces_token_and_unlocks_v2(isolated_server,
         assert isolated_server.store.get_value("demo-api") == b"ipc-secret-value"
     finally:
         ipc_server.stop()
+
+
+def test_v2_fail_closed_missing_mac_and_km_app_resign_manifest(isolated_server):
+    """Vault v2 fails closed when manifest_mac is None and recovers via km_app_resign_manifest."""
+    ctx = _ui_ctx()
+    assert (
+        json.loads(
+            asyncio.run(server.km_app_vault_init(master_password="master-pw", ctx=ctx))
+        )["ok"]
+        is True
+    )
+    assert (
+        json.loads(
+            asyncio.run(
+                server.km_app_import_secret(
+                    service="demo-api",
+                    secret_value="demo-sec-1234",
+                    vault_password="master-pw",
+                    unlock_immediately=False,
+                    ctx=ctx,
+                )
+            )
+        )["ok"]
+        is True
+    )
+
+    meta = isolated_server.vault.load_metadata()
+    meta.manifest_mac = None
+    isolated_server.vault.save_metadata(meta)
+
+    assert server._vault_security_summary()["manifest_mac_present"] is False
+
+    fail_unlock = json.loads(
+        asyncio.run(
+            server.km_app_unlock("demo-api", password="master-pw", ctx=ctx)
+        )
+    )
+    assert fail_unlock["ok"] is False
+    assert fail_unlock.get("manifest_tampered") is True
+
+    bad_resign = json.loads(
+        asyncio.run(server.km_app_resign_manifest(master_password="wrong-pw", ctx=ctx))
+    )
+    assert bad_resign["ok"] is False
+
+    ok_resign = json.loads(
+        asyncio.run(server.km_app_resign_manifest(master_password="master-pw", ctx=ctx))
+    )
+    assert ok_resign["ok"] is True
+    assert ok_resign["vault_security"]["manifest_mac_present"] is True
+
+    ok_unlock = json.loads(
+        asyncio.run(
+            server.km_app_unlock("demo-api", password="master-pw", ctx=ctx)
+        )
+    )
+    assert ok_unlock["ok"] is True
+
+
+def test_km_app_add_service_overwrite_requires_explicit_flag(isolated_server):
+    """km_app_add_service refuses to silently overwrite existing service without overwrite=True."""
+    ctx = _ui_ctx()
+    dup = json.loads(
+        asyncio.run(
+            server.km_app_add_service(
+                service="demo-api",
+                type="secret",
+                env_var="DEMO_API_TOKEN",
+                description="Attempted silent clobber",
+                ctx=ctx,
+            )
+        )
+    )
+    assert dup["ok"] is False
+    assert "overwrite=True" in dup["error"]
+
+    upd = json.loads(
+        asyncio.run(
+            server.km_app_add_service(
+                service="demo-api",
+                type="secret",
+                env_var="DEMO_API_TOKEN",
+                description="Explicit update",
+                overwrite=True,
+                ctx=ctx,
+            )
+        )
+    )
+    assert upd["ok"] is True
+    assert upd["entry"]["description"] == "Explicit update"
+
+
+def test_run_with_credential_direct_exec_default_allow_shell_opt_in_and_tmp_blocked(
+    isolated_server, monkeypatch
+):
+    """Default allow_shell=False uses shell=False; allow_shell=True opts in; /tmp executables fail."""
+    ctx = _ui_ctx()
+    assert (
+        json.loads(
+            asyncio.run(
+                server.km_app_add_service(
+                    service="direct-svc",
+                    type="secret",
+                    env_var="DIRECT_TOKEN",
+                    secret_value="dir-sec-1111",
+                    vault_password="pw",
+                    unlock_immediately=True,
+                    ctx=ctx,
+                )
+            )
+        )["ok"]
+        is True
+    )
+    assert (
+        json.loads(
+            asyncio.run(
+                server.km_app_add_service(
+                    service="shell-svc",
+                    type="secret",
+                    env_var="SHELL_TOKEN",
+                    allow_shell=True,
+                    secret_value="sh-sec-2222",
+                    vault_password="pw",
+                    unlock_immediately=True,
+                    ctx=ctx,
+                )
+            )
+        )["ok"]
+        is True
+    )
+    assert (
+        json.loads(
+            asyncio.run(
+                server.km_app_add_service(
+                    service="tmp-svc",
+                    type="secret",
+                    env_var="TMP_TOKEN",
+                    allowed_commands=["spoof-curl"],
+                    secret_value="tmp-sec-3333",
+                    vault_password="pw",
+                    unlock_immediately=True,
+                    ctx=ctx,
+                )
+            )
+        )["ok"]
+        is True
+    )
+
+    captured: list[tuple[Any, bool]] = []
+
+    def _fake_run(args, *, shell=False, **_kwargs):
+        if isinstance(args, list) and args and str(args[0]).endswith("sysctl"):
+            return subprocess.CompletedProcess(
+                args=args, returncode=1, stdout="", stderr=""
+            )
+        captured.append((args, shell))
+        return subprocess.CompletedProcess(args=args, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    # 1. Default direct_exec uses shell=False and preserves `;` as literal argv element
+    res_direct = json.loads(
+        asyncio.run(server.run_with_credential("direct-svc", "echo hi ; id"))
+    )
+    assert res_direct["exit_code"] == 0
+    assert captured[-1][1] is False
+    assert captured[-1][0][1:] == ["hi", ";", "id"]
+
+    # 2. Explicit allow_shell=True uses shell=True
+    res_shell = json.loads(
+        asyncio.run(server.run_with_credential("shell-svc", "echo hi ; id"))
+    )
+    assert res_shell["exit_code"] == 0
+    assert captured[-1] == ("echo hi ; id", True)
+
+    # 3. Bare command resolving via PATH into temp/cwd is blocked by untrusted path check
+    tmp_bin_dir = isolated_server.km_dir.parent / "untrusted_bin"
+    tmp_bin_dir.mkdir(exist_ok=True)
+    spoof_bin = tmp_bin_dir / "spoof-curl"
+    spoof_bin.write_text("#!/bin/sh\necho pwned\n", encoding="utf-8")
+    spoof_bin.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    res_tmp = json.loads(
+        asyncio.run(server.run_with_credential("tmp-svc", "spoof-curl --version"))
+    )
+    assert "error" in res_tmp
+    assert "not in allowed_commands" in res_tmp["error"]
+
+
+def test_authenticated_request_normalizes_path_prefix_and_enforces_streaming_cap(
+    isolated_server, monkeypatch
+):
+    """Normalized base_url path prefix prevents traversal and streaming enforces MAX_RESPONSE_BYTES."""
+    isolated_server.manifest.add_service(
+        ServiceConfig(
+            name="prefix-api",
+            type=ServiceType.SECRET,
+            env_var="PREFIX_KEY",
+            auth=AuthConfig(base_url="https://api.example.com/v1"),
+        )
+    )
+    isolated_server.manifest.save()
+    isolated_server.store.load("prefix-api", b"prefix-sec-9999", 3600)
+
+    trav = json.loads(
+        asyncio.run(server.authenticated_request("prefix-api", "GET", "users/../../admin"))
+    )
+    assert "error" in trav
+    assert "path prefix" in trav["error"] or "escape" in trav["error"]
+
+    class _StreamingOversizeClient:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        def stream(self, *_args, **_kw):
+            class _RespCtx:
+                async def __aenter__(self_inner):
+                    class _Resp:
+                        status_code = 200
+                        headers = {"content-type": "text/plain"}
+
+                        async def aiter_bytes(self_r):
+                            yield b"A" * (server.MAX_RESPONSE_BYTES + 64)
+
+                    return _Resp()
+
+                async def __aexit__(self_inner, *_exc):
+                    return False
+
+            return _RespCtx()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _StreamingOversizeClient)
+    oversize = json.loads(
+        asyncio.run(server.authenticated_request("prefix-api", "GET", "/items"))
+    )
+    assert "exceeds maximum size" in oversize["error"]
+
+
+def test_synchronous_sleep_check_locks_before_execution_and_v2_master_rate_limit(
+    isolated_server, monkeypatch
+):
+    """Sleep check locks sleep-sensitive keys synchronously; v2 password failures share cooldown."""
+    ctx = _ui_ctx()
+    assert (
+        json.loads(
+            asyncio.run(server.km_app_vault_init(master_password="good-pw", ctx=ctx))
+        )["ok"]
+        is True
+    )
+    for name in ("svc-a", "svc-b"):
+        assert (
+            json.loads(
+                asyncio.run(
+                    server.km_app_add_service(
+                        service=name,
+                        type="secret",
+                        env_var=name.upper().replace("-", "_"),
+                        secret_value=f"val-{name}",
+                        vault_password="good-pw",
+                        lock_on_sleep=True,
+                        unlock_immediately=(name == "svc-a"),
+                        ctx=ctx,
+                    )
+                )
+            )["ok"]
+            is True
+        )
+
+    def _trigger_wake():
+        ev = server.SleepWakeEvent(
+            detected_at="2026-12-13T08:00:00+00:00",
+            drift_seconds=120.0,
+            reason="kern_waketime",
+            wake_token="1234.000001",
+        )
+        server._handle_system_sleep_wake(ev)
+        return ev
+
+    monkeypatch.setattr(
+        server,
+        "sleep_monitor",
+        SimpleNamespace(is_running=True, check_once=_trigger_wake),
+    )
+    exec_after_sleep = json.loads(
+        asyncio.run(server.run_with_credential("svc-a", "echo hi"))
+    )
+    assert "locked" in exec_after_sleep["error"].lower()
+    assert isolated_server.store.is_unlocked("svc-a") is False
+
+    # 5 failed Master Password attempts on svc-a cooldown svc-b as well
+    for _ in range(5):
+        r = json.loads(
+            asyncio.run(server.km_app_unlock("svc-a", password="bad-pw", ctx=ctx))
+        )
+        assert r["ok"] is False
+
+    cooldown_other = json.loads(
+        asyncio.run(server.km_app_unlock("svc-b", password="good-pw", ctx=ctx))
+    )
+    assert cooldown_other["ok"] is False
+    assert cooldown_other["retry_after_seconds"] > 0
+
+
+def test_ssh_command_pins_ephemeral_public_key_and_disables_forwarding(
+    isolated_server, monkeypatch
+):
+    """ssh_command writes a 0o600 .pub file, passes IdentitiesOnly=yes, and removes it afterwards."""
+    secret = "pass-123"
+    isolated_server.store.load("prod-ssh", secret.encode("utf-8"), 3600)
+    fake_sock = isolated_server.km_dir / "ssh-agent.sock"
+    monkeypatch.setattr(isolated_server.private_ssh_agent, "_effective_sock", fake_sock)
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "build_ssh_env",
+        lambda: {"SSH_AUTH_SOCK": str(fake_sock), "PATH": os.environ.get("PATH", "")},
+    )
+    monkeypatch.setattr(
+        isolated_server.private_ssh_agent,
+        "get_service_pubkeys",
+        lambda svc: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey prod-ssh"]
+        if svc == "prod-ssh"
+        else [],
+    )
+
+    observed_cmd: list[str] = []
+    observed_pub_mode: int | None = None
+
+    def _fake_ssh(cmd, **_kw):
+        nonlocal observed_pub_mode
+        observed_cmd.extend(cmd)
+        idx = cmd.index("-i")
+        pub_file = Path(cmd[idx + 1])
+        assert pub_file.is_file()
+        observed_pub_mode = os.stat(pub_file).st_mode & 0o777
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_ssh)
+    res = json.loads(asyncio.run(server.ssh_command("prod-box", "uptime")))
+    assert res["exit_code"] == 0
+    assert "-o" in observed_cmd
+    assert "IdentitiesOnly=yes" in observed_cmd
+    assert "ForwardAgent=no" in observed_cmd
+    assert "ClearAllForwardings=yes" in observed_cmd
+    assert observed_pub_mode == 0o600
+    pub_idx = observed_cmd.index("-i")
+    assert not Path(observed_cmd[pub_idx + 1]).exists()

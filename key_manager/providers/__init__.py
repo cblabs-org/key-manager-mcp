@@ -1,4 +1,14 @@
-"""Unlock provider registry and shared provider abstractions."""
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/providers/__init__.py
+
+Unlock provider registry, discovery helpers, and shared provider abstractions.
+
+Exported API Summary:
+  - ProviderRegistry, build_default_registry: Platform provider discovery and registration.
+  - UnlockProvider, ProviderStatus, ProviderError, ProviderUnavailableError, UserCancelledError, VaultSessionStore: Re-exported base types.
+"""
 
 from __future__ import annotations
 

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Build / verify the native macOS Touch ID & Keychain helper (``km-darwin-auth``).
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: scripts/build_macos_helper.py
 
-Examples::
+Build and verify the native macOS Touch ID & Keychain helper (``km-darwin-auth``)
+into ``--bin-dir`` (default ``~/.key-manager/bin``), with optional non-interactive
+``{"action": "probe"}`` capability reporting.
 
-    python scripts/build_macos_helper.py                 # build if stale
-    python scripts/build_macos_helper.py --force --probe # rebuild + non-interactive probe
-    python scripts/build_macos_helper.py --check-only --json
-
-``--probe`` only runs the non-interactive ``{"action": "probe"}`` request
-(``LAContext.canEvaluatePolicy``); it never shows a Touch ID or Keychain prompt.
+Exported API Summary:
+  - build_parser, main: CLI parser and helper build/probe entrypoint.
 """
 
 from __future__ import annotations

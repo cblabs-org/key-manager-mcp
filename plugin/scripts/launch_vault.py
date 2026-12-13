@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Cross-platform stdio launcher for ``key_manager.server``.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: plugin/scripts/launch_vault.py
 
-Stdlib-only launcher that locates the repository or installed Python
-environment across macOS, Linux, and Windows and launches
-``key_manager.server`` over clean stdio without writing any diagnostic
-output to ``stdout``.
+Stdlib-only cross-platform stdio launcher for ``key_manager.server``. Discovers
+verified Key Manager ``.venv`` or installed CLI environments across macOS, Linux,
+and Windows without emitting non-protocol output to ``stdout``.
+
+Exported API Summary:
+  - resolve_launch_command, venv_python_candidates, python_has_key_manager, main: Launcher helpers and CLI entrypoint.
 """
 
 from __future__ import annotations
@@ -65,6 +70,18 @@ def _sibling_pythons(bin_dir: Path, *, platform_name: str) -> list[Path]:
     ]
 
 
+def _is_key_manager_repo(candidate_root: Path) -> bool:
+    """Return True iff `candidate_root/pyproject.toml` identifies `key-manager-mcp`."""
+    pyproject = candidate_root / "pyproject.toml"
+    if not pyproject.is_file():
+        return False
+    try:
+        text = pyproject.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return 'name = "key-manager-mcp"' in text or "name = 'key-manager-mcp'" in text
+
+
 def resolve_launch_command(
     *,
     env: Mapping[str, str] | None = None,
@@ -100,11 +117,11 @@ def resolve_launch_command(
     else:
         candidate_root = this_script.parent.parent.parent
 
-    if candidate_root.is_dir():
+    if candidate_root.is_dir() and _is_key_manager_repo(candidate_root):
         for candidate in venv_python_candidates(candidate_root, platform_name=plat):
             if has_km(candidate):
                 return [str(candidate), "-m", "key_manager.server"]
-        if repo_dir is None and (candidate_root / "pyproject.toml").is_file():
+        if repo_dir is None:
             repo_dir = candidate_root
 
     # 3. Resolve ~/.local/bin/key-manager or PATH key-manager symlink

@@ -1,4 +1,14 @@
-import { el } from "../shared/dom";
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/dialogs.ts
+ * Description: Modal dialogs for adding/importing/deleting credential services
+ *              and inspecting/re-signing manifest.yaml in the Vault Console.
+ * Exported API: createVaultDialogs, ManifestDialogOptions, VaultDialogsCallbacks, VaultDialogsController
+ */
+
+import { copyToClipboard, el } from "../shared/dom";
 import {
   formatTapUnlockCta,
   getEnrolledAvailableTapSlots,
@@ -7,12 +17,16 @@ import {
   type ImportSecretInput,
   type KmAppMutatePayload,
   type KmAppRemovePayload,
+  type KmAppVaultSessionPayload,
+  type RemoveServiceOptions,
   type ServiceSummary,
   type ServiceType,
   type VaultSecuritySummary,
 } from "../shared/types";
 import {
+  findRiskyInterpreterCommands,
   isVaultTapAvailable,
+  parseAllowedCommandsInput,
   resolveInitialTtlSelection,
   validateAddServiceForm,
   validateImportSecretForm,
@@ -20,12 +34,24 @@ import {
 } from "./state";
 import { createPasswordInput, createTtlPicker } from "./ttl-picker";
 
+export interface ManifestDialogOptions {
+  manifestPath: string;
+  manifestYaml: string;
+  canOpenInEditor: boolean;
+  onOpenInEditor?: () => Promise<boolean | void>;
+  vaultSecurity?: VaultSecuritySummary | null;
+  onResignManifest?: (
+    masterPassword: string,
+  ) => Promise<KmAppVaultSessionPayload>;
+}
+
 export interface VaultDialogsCallbacks {
   onAddService: (payload: AddServiceInput) => Promise<KmAppMutatePayload>;
   onImportSecret: (payload: ImportSecretInput) => Promise<KmAppMutatePayload>;
   onRemoveService: (
     service: string,
     deleteVaultFile: boolean,
+    options?: RemoveServiceOptions,
   ) => Promise<KmAppRemovePayload>;
 }
 
@@ -35,7 +61,11 @@ export interface VaultDialogsController {
     service: ServiceSummary,
     vaultSecurity?: VaultSecuritySummary | null,
   ) => void;
-  openDeleteDialog: (service: ServiceSummary) => void;
+  openDeleteDialog: (
+    service: ServiceSummary,
+    vaultSecurity?: VaultSecuritySummary | null,
+  ) => void;
+  openManifestDialog: (options: ManifestDialogOptions) => void;
 }
 
 export function createVaultDialogs(
@@ -249,15 +279,26 @@ export function createVaultDialogs(
     { className: "vault-fieldset" },
     addEncryptLegend,
     addSecretValField.container,
-    addTapBox,
-    addVaultPwField.container,
-    addSwitchToTapBtn,
     el(
       "label",
       { className: "km-checkbox-row", htmlFor: "add-unlock-immediately" },
       addUnlockImmediatelyCheckbox,
       "Unlock immediately after saving",
     ),
+  );
+
+  const addManifestAuthLegend = el(
+    "legend",
+    null,
+    "Vault authorization",
+  );
+  const addManifestAuthFieldset = el(
+    "fieldset",
+    { className: "vault-fieldset" },
+    addManifestAuthLegend,
+    addTapBox,
+    addVaultPwField.container,
+    addSwitchToTapBtn,
   );
 
   addTapSlotSelect.addEventListener("change", () => {
@@ -413,10 +454,15 @@ export function createVaultDialogs(
     name: "allowed_commands",
     type: "text",
     className: "km-input km-mono",
-    placeholder: "e.g. curl, gh, python3",
+    placeholder: "e.g. gh, stripe, kubectl",
     autocorrect: "off",
     autocapitalize: "none",
     spellcheck: "false",
+  });
+  const allowedCommandsRiskWarn = el("span", {
+    className: "km-banner km-banner--warning",
+    role: "status",
+    hidden: true,
   });
   const allowedCommandsField = el(
     "div",
@@ -429,10 +475,55 @@ export function createVaultDialogs(
     el(
       "span",
       { className: "km-hint" },
-      "Comma-separated executable allowlist for run_with_credential.",
+      "Comma-separated executable allowlist (direct exec, no shell metacharacters).",
     ),
     allowedCommandsInput,
+    allowedCommandsRiskWarn,
   );
+  const allowShellCheckbox = el("input", {
+    id: "add-allow-shell",
+    name: "allow_shell",
+    type: "checkbox",
+    checked: false,
+  });
+  const allowShellField = el(
+    "div",
+    { className: "km-field" },
+    el(
+      "label",
+      { className: "km-checkbox-row", htmlFor: "add-allow-shell" },
+      allowShellCheckbox,
+      "Allow unrestricted shell (shell=True)",
+    ),
+    el(
+      "span",
+      { className: "km-hint" },
+      "Off by default: commands run directly via execve (no pipes/redirects/chaining). Disabled whenever Allowed commands is set.",
+    ),
+  );
+
+  function syncAllowedCommandsPolicyUi(): void {
+    const parsed = parseAllowedCommandsInput(allowedCommandsInput.value);
+    const hasAllowlist = parsed.length > 0;
+    if (hasAllowlist) {
+      allowShellCheckbox.checked = false;
+      allowShellCheckbox.disabled = true;
+    } else {
+      allowShellCheckbox.disabled = false;
+    }
+    const risky = findRiskyInterpreterCommands(parsed);
+    if (risky.length > 0) {
+      allowedCommandsRiskWarn.textContent =
+        `Caution: ${risky.join(", ")} is a shell/interpreter that can execute arbitrary code and read injected secrets.`;
+      allowedCommandsRiskWarn.hidden = false;
+    } else {
+      allowedCommandsRiskWarn.textContent = "";
+      allowedCommandsRiskWarn.hidden = true;
+    }
+  }
+
+  allowedCommandsInput.addEventListener("input", syncAllowedCommandsPolicyUi);
+
   const advancedPolicyDetails = el(
     "details",
     { className: "vault-disclosure" },
@@ -471,6 +562,7 @@ export function createVaultDialogs(
         ),
       ),
       allowedCommandsField,
+      allowShellField,
     ),
   );
 
@@ -513,12 +605,15 @@ export function createVaultDialogs(
     const pwHintEl = addVaultPwField.container.querySelector(".km-hint");
     if (pwHintEl) {
       pwHintEl.textContent = isV2
-        ? "Uses your Vault v2 Master Password whenever saving a secret."
+        ? "Required to sign manifest.yaml changes and encrypt secrets."
         : "Required whenever saving a secret value.";
     }
+    addManifestAuthLegend.textContent = isV2
+      ? "Vault v2 authorization"
+      : "Vault encryption password";
 
     if (useTap && activeSlot) {
-      addTapHintText.textContent = `${formatTapUnlockCta(activeSlot, "encrypt")} — no password typing required.`;
+      addTapHintText.textContent = `${formatTapUnlockCta(activeSlot, "encrypt")} — signs manifest.yaml and encrypts secrets.`;
       addTapSlotRow.hidden = tapSlots.length < 2;
       if (tapSlots.length >= 2) {
         addTapSlotSelect.replaceChildren(
@@ -540,15 +635,18 @@ export function createVaultDialogs(
   }
 
   function syncAddTypeSections(): void {
+    const isV2 = addVaultSecurity?.vault_version === "v2";
     secretSection.hidden = selectedType !== "secret";
     sshSection.hidden = selectedType !== "ssh";
     oauthSection.hidden = selectedType !== "oauth";
     allowedCommandsField.hidden = selectedType !== "secret";
+    allowShellField.hidden = selectedType !== "secret";
 
     const showEncrypt =
       selectedType === "secret" ||
       (selectedType === "ssh" && sshManagedInVaultCheckbox.checked);
     addEncryptFieldset.hidden = !showEncrypt;
+    addManifestAuthFieldset.hidden = !(isV2 || showEncrypt);
 
     if (selectedType === "ssh") {
       addEncryptLegend.textContent =
@@ -561,9 +659,12 @@ export function createVaultDialogs(
 
     if (!showEncrypt) {
       addSecretValField.clear();
-      addVaultPwField.clear();
       addUnlockImmediatelyCheckbox.checked = false;
     }
+    if (addManifestAuthFieldset.hidden) {
+      addVaultPwField.clear();
+    }
+    syncAllowedCommandsPolicyUi();
     syncAddAuthUi();
   }
 
@@ -626,6 +727,10 @@ export function createVaultDialogs(
     lockOnSleepCheckbox.checked = false;
     confirmEachUseCheckbox.checked = false;
     allowedCommandsInput.value = "";
+    allowShellCheckbox.checked = false;
+    allowShellCheckbox.disabled = false;
+    allowedCommandsRiskWarn.textContent = "";
+    allowedCommandsRiskWarn.hidden = true;
     advancedPolicyDetails.open = false;
     clearAddSensitiveInputs();
     clearAddValidation();
@@ -695,6 +800,7 @@ export function createVaultDialogs(
       sshSection,
       oauthSection,
       addEncryptFieldset,
+      addManifestAuthFieldset,
       advancedPolicyDetails,
     ),
     el("div", { className: "km-dialog-footer" }, addCancelBtn, addSubmitBtn),
@@ -731,6 +837,7 @@ export function createVaultDialogs(
         lockOnSleep: lockOnSleepCheckbox.checked,
         confirmEachUse: confirmEachUseCheckbox.checked,
         allowedCommandsRaw: allowedCommandsInput.value,
+        allowShell: allowShellCheckbox.checked,
         sshManagedInVault:
           selectedType === "ssh"
             ? sshManagedInVaultCheckbox.checked
@@ -1164,6 +1271,10 @@ export function createVaultDialogs(
   });
 
   let deleteTargetService = "";
+  let deleteVaultSecurity: VaultSecuritySummary | null = null;
+  let deleteAuthMode: CardAuthMode = "password";
+  let deleteSelectedSlotId: string | null = null;
+
   const deleteTitle = el(
     "h1",
     { id: "delete-dialog-title", className: "km-dialog-title" },
@@ -1196,6 +1307,118 @@ export function createVaultDialogs(
     "Also delete encrypted vault file from disk",
   );
   const deleteVaultHint = el("span", { className: "km-hint", hidden: true }, "");
+
+  const deleteVaultPwField = createPasswordInput({
+    id: "delete-vault-password",
+    name: "delete_vault_password",
+    label: "Master Password",
+    autocomplete: "current-password",
+    required: true,
+    placeholder: "Enter Vault v2 Master Password",
+    hint: "Required to re-sign manifest.yaml after removal.",
+  });
+  const deleteTapSlotSelect = el("select", {
+    id: "delete-tap-slot-select",
+    name: "delete_slot_id",
+    className: "km-select",
+  });
+  const deleteTapSlotRow = el(
+    "div",
+    { className: "km-field", hidden: true },
+    el("label", { className: "km-label", htmlFor: "delete-tap-slot-select" }, "Tap verification"),
+    deleteTapSlotSelect,
+  );
+  const deleteTapHintText = el(
+    "span",
+    { className: "km-hint" },
+    "Confirm with a tap to re-sign manifest.yaml after removal.",
+  );
+  const deleteSwitchToPwBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm btn-ghost" },
+    "Use Master Password instead",
+  );
+  const deleteTapBox = el(
+    "div",
+    { className: "vault-tap-box", hidden: true },
+    deleteTapHintText,
+    deleteTapSlotRow,
+    el("div", { className: "vault-drawer-actions" }, deleteSwitchToPwBtn),
+  );
+  const deleteSwitchToTapBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm btn-ghost", hidden: true },
+    "Use Tap Verification instead",
+  );
+  const deleteAuthFieldset = el(
+    "fieldset",
+    { className: "vault-fieldset", hidden: true },
+    el("legend", null, "Authorize Vault v2 manifest update"),
+    deleteTapBox,
+    deleteVaultPwField.container,
+    deleteSwitchToTapBtn,
+  );
+
+  function syncDeleteAuthUi(): void {
+    const isV2 = deleteVaultSecurity?.vault_version === "v2";
+    deleteAuthFieldset.hidden = !isV2;
+    if (!isV2) {
+      deleteVaultPwField.clear();
+      deleteVaultPwField.setInvalid(null);
+      return;
+    }
+    const tapAvailable = isVaultTapAvailable(deleteVaultSecurity);
+    const tapSlots = tapAvailable
+      ? getEnrolledAvailableTapSlots(deleteVaultSecurity)
+      : [];
+    const activeSlot = tapAvailable
+      ? resolvePrimaryTapSlot(deleteVaultSecurity, deleteSelectedSlotId)
+      : null;
+    if (!tapAvailable) {
+      deleteAuthMode = "password";
+    }
+    const useTap = Boolean(tapAvailable && activeSlot && deleteAuthMode === "tap");
+    deleteTapBox.hidden = !useTap;
+    deleteVaultPwField.container.hidden = useTap;
+    deleteSwitchToTapBtn.hidden = !(tapAvailable && !useTap);
+
+    if (useTap && activeSlot) {
+      deleteTapHintText.textContent = `${formatTapUnlockCta(activeSlot, "unlock")} — authorizes removal and updates manifest.yaml.`;
+      deleteTapSlotRow.hidden = tapSlots.length < 2;
+      if (tapSlots.length >= 2) {
+        deleteTapSlotSelect.replaceChildren(
+          ...tapSlots.map((slot) =>
+            el(
+              "option",
+              {
+                value: slot.slot_id,
+                selected: slot.slot_id === activeSlot.slot_id,
+              },
+              slot.label || slot.slot_id,
+            ),
+          ),
+        );
+        deleteTapSlotSelect.value = activeSlot.slot_id;
+        deleteSelectedSlotId = activeSlot.slot_id;
+      }
+    }
+  }
+
+  deleteTapSlotSelect.addEventListener("change", () => {
+    deleteSelectedSlotId = deleteTapSlotSelect.value || null;
+  });
+  deleteSwitchToPwBtn.addEventListener("click", () => {
+    deleteAuthMode = "password";
+    syncDeleteAuthUi();
+    deleteVaultPwField.input.focus();
+  });
+  deleteSwitchToTapBtn.addEventListener("click", () => {
+    deleteVaultPwField.clear();
+    deleteVaultPwField.setInvalid(null);
+    deleteAuthMode = "tap";
+    syncDeleteAuthUi();
+  });
+
   const deleteCancelBtn = el(
     "button",
     { type: "button", className: "btn", autofocus: true },
@@ -1209,7 +1432,7 @@ export function createVaultDialogs(
 
   const deleteForm = el(
     "form",
-    { className: "vault-form-stack" },
+    { className: "vault-form-stack", noValidate: true },
     el(
       "div",
       { className: "km-dialog-body vault-form-stack" },
@@ -1229,6 +1452,7 @@ export function createVaultDialogs(
         ),
         deleteVaultHint,
       ),
+      deleteAuthFieldset,
     ),
     el("div", { className: "km-dialog-footer" }, deleteCancelBtn, deleteConfirmBtn),
   );
@@ -1237,17 +1461,46 @@ export function createVaultDialogs(
     event.preventDefault();
     deleteErrorBanner.textContent = "";
     deleteErrorBanner.hidden = true;
+    deleteVaultPwField.setInvalid(null);
+
+    const isV2 = deleteVaultSecurity?.vault_version === "v2";
+    const useTap = isV2 && isVaultTapAvailable(deleteVaultSecurity) && deleteAuthMode === "tap";
+    const vaultPassword = deleteVaultPwField.input.value;
+    deleteVaultPwField.clear();
+
+    if (isV2 && !useTap && !vaultPassword) {
+      deleteErrorBanner.textContent =
+        "Master Password is required to remove a Vault v2 service.";
+      deleteErrorBanner.hidden = false;
+      deleteVaultPwField.setInvalid(
+        "Master Password is required to re-sign manifest.yaml.",
+      );
+      deleteVaultPwField.input.focus();
+      return;
+    }
+
+    const authOptions: RemoveServiceOptions | undefined = isV2
+      ? useTap
+        ? { auth_method: "tap", slot_id: deleteSelectedSlotId }
+        : { auth_method: "password", vault_password: vaultPassword }
+      : undefined;
+
     deleteConfirmBtn.disabled = true;
-    deleteConfirmBtn.textContent = "Removing...";
+    deleteConfirmBtn.textContent = useTap ? "Waiting for tap..." : "Removing...";
 
     try {
       const res = await callbacks.onRemoveService(
         deleteTargetService,
         !deleteVaultCheckbox.disabled && deleteVaultCheckbox.checked,
+        authOptions,
       );
       if (!res.ok) {
         deleteErrorBanner.textContent = res.error;
         deleteErrorBanner.hidden = false;
+        if (useTap) {
+          deleteAuthMode = "password";
+          syncDeleteAuthUi();
+        }
         deleteConfirmBtn.disabled = false;
         deleteConfirmBtn.textContent = "Remove Service";
         return;
@@ -1263,11 +1516,14 @@ export function createVaultDialogs(
   });
 
   const closeDelete = (): void => {
+    deleteVaultPwField.clear();
     deleteDialog.close("cancel");
   };
   deleteCancelBtn.addEventListener("click", closeDelete);
   deleteCloseBtn.addEventListener("click", closeDelete);
   deleteDialog.addEventListener("close", () => {
+    deleteVaultPwField.clear();
+    deleteVaultPwField.setInvalid(null);
     deleteDialog.returnValue = "";
   });
 
@@ -1276,7 +1532,268 @@ export function createVaultDialogs(
   );
   deleteDialog.appendChild(deleteForm);
 
-  hostContainer.replaceChildren(addDialog, importDialog, deleteDialog);
+  // -------------------------------------------------------------------------
+  // 4. Read-Only manifest.yaml Viewer <dialog>
+  // -------------------------------------------------------------------------
+  const manifestDialog = el("dialog", {
+    id: "dialog-view-manifest",
+    className: "km-dialog km-dialog--wide",
+    ariaLabelledby: "manifest-dialog-title",
+  });
+
+  let manifestCurrentPath = "";
+  let manifestCurrentYaml = "";
+  let manifestOpenEditorHandler: (() => Promise<boolean | void>) | undefined;
+  let manifestResignHandler:
+    | ((masterPassword: string) => Promise<KmAppVaultSessionPayload>)
+    | undefined;
+  let manifestFeedbackTimer: number | undefined;
+
+  const manifestTitle = el(
+    "h1",
+    { id: "manifest-dialog-title", className: "km-dialog-title" },
+    "manifest.yaml (Read-Only)",
+  );
+  const manifestCloseBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      ariaLabel: "Close manifest.yaml viewer",
+    },
+    "Close",
+  );
+
+  const manifestPathCode = el(
+    "code",
+    { className: "vault-code vault-manifest-path" },
+    "",
+  );
+  const manifestCopyPathBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm" },
+    "Copy Path",
+  );
+  const manifestCopyYamlBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm" },
+    "Copy YAML",
+  );
+  const manifestOpenEditorBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm", hidden: true },
+    "Open in Editor",
+  );
+  const manifestFeedbackEl = el("span", {
+    className: "km-hint vault-manifest-feedback",
+    role: "status",
+    hidden: true,
+  });
+  const manifestEmptyHint = el(
+    "p",
+    { className: "km-hint", hidden: true },
+    "manifest.yaml does not exist yet or is empty. Add a service to populate it.",
+  );
+  const manifestCodeEl = el("code", null, "");
+  const manifestPreEl = el(
+    "pre",
+    {
+      className: "vault-manifest-pre",
+      role: "region",
+      ariaLabel: "manifest.yaml contents",
+      tabIndex: 0,
+    },
+    manifestCodeEl,
+  );
+
+  const showManifestFeedback = (text: string): void => {
+    if (manifestFeedbackTimer !== undefined) {
+      window.clearTimeout(manifestFeedbackTimer);
+      manifestFeedbackTimer = undefined;
+    }
+    manifestFeedbackEl.textContent = text;
+    manifestFeedbackEl.hidden = false;
+    manifestFeedbackTimer = window.setTimeout(() => {
+      manifestFeedbackEl.textContent = "";
+      manifestFeedbackEl.hidden = true;
+      manifestFeedbackTimer = undefined;
+    }, 2500);
+  };
+
+  manifestCopyPathBtn.addEventListener("click", async () => {
+    if (!manifestCurrentPath) return;
+    const ok = await copyToClipboard(manifestCurrentPath);
+    showManifestFeedback(ok ? "Copied path" : "Clipboard unavailable");
+  });
+
+  manifestCopyYamlBtn.addEventListener("click", async () => {
+    const ok = await copyToClipboard(manifestCurrentYaml);
+    showManifestFeedback(ok ? "Copied YAML" : "Clipboard unavailable");
+  });
+
+  manifestOpenEditorBtn.addEventListener("click", async () => {
+    if (!manifestOpenEditorHandler) return;
+    manifestOpenEditorBtn.disabled = true;
+    try {
+      const result = await manifestOpenEditorHandler();
+      if (result === false) {
+        manifestOpenEditorBtn.hidden = true;
+      }
+    } finally {
+      manifestOpenEditorBtn.disabled = false;
+    }
+  });
+
+  const manifestResignWarnBanner = el(
+    "div",
+    { className: "km-banner km-banner--warning", role: "alert", hidden: true },
+    "manifest.yaml signature is missing or invalid. Inspect the YAML below, then enter your Master Password to re-sign.",
+  );
+  const manifestResignErrorBanner = el("div", {
+    className: "km-banner km-banner--danger",
+    role: "alert",
+    hidden: true,
+  });
+  const manifestResignSuccessBanner = el("div", {
+    className: "km-banner km-banner--success",
+    role: "status",
+    hidden: true,
+  });
+  const manifestResignPwField = createPasswordInput({
+    id: "manifest-resign-password",
+    name: "resign_master_password",
+    label: "Master Password",
+    autocomplete: "current-password",
+    required: true,
+    placeholder: "Enter Vault v2 Master Password",
+    hint: "Computes a fresh HMAC-SHA256 signature for manifest.yaml.",
+  });
+  const manifestResignSubmitBtn = el(
+    "button",
+    { type: "submit", className: "btn btn-primary btn-sm" },
+    "Verify & Re-sign manifest.yaml",
+  );
+  const manifestResignForm = el(
+    "form",
+    { className: "vault-form-stack", noValidate: true },
+    manifestResignWarnBanner,
+    manifestResignErrorBanner,
+    manifestResignSuccessBanner,
+    manifestResignPwField.container,
+    el("div", { className: "vault-drawer-actions" }, manifestResignSubmitBtn),
+  );
+  const manifestResignDetails = el(
+    "details",
+    { className: "vault-disclosure", hidden: true },
+    el("summary", null, "Re-sign manifest.yaml (Vault v2)"),
+    el(
+      "div",
+      { className: "vault-disclosure-body vault-form-stack" },
+      manifestResignForm,
+    ),
+  );
+
+  manifestResignForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!manifestResignHandler) return;
+    manifestResignErrorBanner.textContent = "";
+    manifestResignErrorBanner.hidden = true;
+    manifestResignSuccessBanner.textContent = "";
+    manifestResignSuccessBanner.hidden = true;
+    manifestResignPwField.setInvalid(null);
+
+    const pw = manifestResignPwField.input.value;
+    manifestResignPwField.clear();
+    if (!pw) {
+      manifestResignErrorBanner.textContent = "Master Password is required.";
+      manifestResignErrorBanner.hidden = false;
+      manifestResignPwField.setInvalid("Enter your Vault v2 Master Password.");
+      manifestResignPwField.input.focus();
+      return;
+    }
+
+    manifestResignSubmitBtn.disabled = true;
+    manifestResignSubmitBtn.textContent = "Re-signing...";
+    try {
+      const res = await manifestResignHandler(pw);
+      if (!res.ok) {
+        manifestResignErrorBanner.textContent = res.error;
+        manifestResignErrorBanner.hidden = false;
+        return;
+      }
+      manifestResignWarnBanner.hidden = true;
+      manifestResignSuccessBanner.textContent =
+        "manifest.yaml signature verified and updated.";
+      manifestResignSuccessBanner.hidden = false;
+    } catch (err) {
+      manifestResignErrorBanner.textContent =
+        err instanceof Error ? err.message : String(err);
+      manifestResignErrorBanner.hidden = false;
+    } finally {
+      manifestResignSubmitBtn.disabled = false;
+      manifestResignSubmitBtn.textContent = "Verify & Re-sign manifest.yaml";
+    }
+  });
+
+  const manifestFooterCloseBtn = el(
+    "button",
+    { type: "button", className: "btn btn-primary", autofocus: true },
+    "Close",
+  );
+  const closeManifest = (): void => {
+    manifestResignPwField.clear();
+    manifestDialog.close("close");
+  };
+  manifestCloseBtn.addEventListener("click", closeManifest);
+  manifestFooterCloseBtn.addEventListener("click", closeManifest);
+  manifestDialog.addEventListener("close", () => {
+    if (manifestFeedbackTimer !== undefined) {
+      window.clearTimeout(manifestFeedbackTimer);
+      manifestFeedbackTimer = undefined;
+    }
+    manifestFeedbackEl.textContent = "";
+    manifestFeedbackEl.hidden = true;
+    manifestResignPwField.clear();
+    manifestResignPwField.setInvalid(null);
+    manifestDialog.returnValue = "";
+  });
+
+  manifestDialog.appendChild(
+    el("div", { className: "km-dialog-header" }, manifestTitle, manifestCloseBtn),
+  );
+  manifestDialog.appendChild(
+    el(
+      "div",
+      { className: "km-dialog-body vault-form-stack" },
+      el(
+        "div",
+        { className: "vault-manifest-path-row" },
+        el("span", { className: "km-label" }, "Path"),
+        manifestPathCode,
+        manifestCopyPathBtn,
+      ),
+      el(
+        "div",
+        { className: "vault-manifest-toolbar" },
+        manifestCopyYamlBtn,
+        manifestOpenEditorBtn,
+        manifestFeedbackEl,
+      ),
+      manifestResignDetails,
+      manifestEmptyHint,
+      manifestPreEl,
+    ),
+  );
+  manifestDialog.appendChild(
+    el("div", { className: "km-dialog-footer" }, manifestFooterCloseBtn),
+  );
+
+  hostContainer.replaceChildren(
+    addDialog,
+    importDialog,
+    deleteDialog,
+    manifestDialog,
+  );
 
   return {
     openAddDialog: (vaultSecurity?: VaultSecuritySummary | null) => {
@@ -1314,8 +1831,17 @@ export function createVaultDialogs(
       }
       importSecretValField.input.focus();
     },
-    openDeleteDialog: (service: ServiceSummary) => {
+    openDeleteDialog: (
+      service: ServiceSummary,
+      vaultSecurity?: VaultSecuritySummary | null,
+    ) => {
       deleteTargetService = service.service;
+      deleteVaultSecurity = vaultSecurity ?? null;
+      const tapAvail = isVaultTapAvailable(deleteVaultSecurity);
+      deleteAuthMode = tapAvail ? "tap" : "password";
+      deleteSelectedSlotId = tapAvail
+        ? (resolvePrimaryTapSlot(deleteVaultSecurity)?.slot_id ?? null)
+        : null;
       deleteTitle.textContent = `Remove ${service.service}?`;
       deleteBodyText.textContent =
         `This removes '${service.service}' from manifest.yaml and unloads it from memory.`;
@@ -1333,12 +1859,58 @@ export function createVaultDialogs(
           "No encrypted vault file exists for this service.";
         deleteVaultHint.hidden = false;
       }
+      deleteVaultPwField.clear();
+      deleteVaultPwField.setInvalid(null);
+      syncDeleteAuthUi();
       deleteConfirmBtn.disabled = false;
       deleteConfirmBtn.textContent = "Remove Service";
       if (!deleteDialog.open) {
         deleteDialog.showModal();
       }
       deleteCancelBtn.focus();
+    },
+    openManifestDialog: (options: ManifestDialogOptions) => {
+      manifestCurrentPath = options.manifestPath;
+      manifestCurrentYaml = options.manifestYaml;
+      manifestOpenEditorHandler = options.onOpenInEditor;
+      manifestResignHandler = options.onResignManifest;
+
+      manifestPathCode.textContent = options.manifestPath || "manifest.yaml";
+      manifestCopyPathBtn.disabled = !options.manifestPath;
+      manifestCopyYamlBtn.disabled = options.manifestYaml.length === 0;
+      manifestOpenEditorBtn.hidden = !(
+        options.canOpenInEditor && Boolean(options.onOpenInEditor)
+      );
+      manifestFeedbackEl.textContent = "";
+      manifestFeedbackEl.hidden = true;
+
+      const isV2 = options.vaultSecurity?.vault_version === "v2";
+      const macMissing = options.vaultSecurity?.manifest_mac_present === false;
+      manifestResignDetails.hidden = !(isV2 && Boolean(options.onResignManifest));
+      manifestResignDetails.open = macMissing;
+      manifestResignWarnBanner.hidden = !macMissing;
+      manifestResignErrorBanner.textContent = "";
+      manifestResignErrorBanner.hidden = true;
+      manifestResignSuccessBanner.textContent = "";
+      manifestResignSuccessBanner.hidden = true;
+      manifestResignPwField.clear();
+      manifestResignPwField.setInvalid(null);
+      manifestResignSubmitBtn.disabled = false;
+      manifestResignSubmitBtn.textContent = "Verify & Re-sign manifest.yaml";
+
+      const hasYaml = options.manifestYaml.trim().length > 0;
+      manifestEmptyHint.hidden = hasYaml;
+      manifestPreEl.hidden = !hasYaml;
+      manifestCodeEl.textContent = options.manifestYaml;
+
+      if (!manifestDialog.open) {
+        manifestDialog.showModal();
+      }
+      if (macMissing && isV2 && options.onResignManifest) {
+        manifestResignPwField.input.focus();
+      } else {
+        manifestFooterCloseBtn.focus();
+      }
     },
   };
 }

@@ -89,6 +89,12 @@ describe("TTL calculations & formatting", () => {
     expect(isValidTtlInput("-1h")).toBe(false);
     expect(isValidTtlInput("4h foo")).toBe(false);
     expect(isValidTtlInput("abc")).toBe(false);
+
+    // Bounded by MAX_TTL_SECONDS (7 days = 168h = 604800s)
+    expect(parseDurationSeconds("168h")).toBe(7 * 24 * 3600);
+    expect(parseDurationSeconds(String(7 * 24 * 3600))).toBe(7 * 24 * 3600);
+    expect(parseDurationSeconds("169h")).toBeNull();
+    expect(isValidTtlInput(String(7 * 24 * 3600 + 1))).toBe(false);
   });
 });
 
@@ -317,14 +323,14 @@ describe("App client payload & URI helpers", () => {
   });
 
   it("normalizes local file paths and file:// URIs", () => {
-    expect(toFileUri("/Users/mcneillm/.key-manager/manifest.yaml")).toBe(
-      "file:///Users/mcneillm/.key-manager/manifest.yaml",
+    expect(toFileUri("/Users/test/.key-manager/manifest.yaml")).toBe(
+      "file:///Users/test/.key-manager/manifest.yaml",
     );
-    expect(toFileUri("/Users/mcneillm/my vault/manifest.yaml")).toBe(
-      "file:///Users/mcneillm/my%20vault/manifest.yaml",
+    expect(toFileUri("/Users/test/my vault/manifest.yaml")).toBe(
+      "file:///Users/test/my%20vault/manifest.yaml",
     );
-    expect(toFileUri("file:///Users/mcneillm/.key-manager/manifest.yaml")).toBe(
-      "file:///Users/mcneillm/.key-manager/manifest.yaml",
+    expect(toFileUri("file:///Users/test/.key-manager/manifest.yaml")).toBe(
+      "file:///Users/test/.key-manager/manifest.yaml",
     );
     expect(toFileUri("relative/path.yaml")).toBeNull();
     expect(toFileUri("   ")).toBeNull();

@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/audit-table.ts
+ * Description: Accessible sanitized Activity Log table and filter toolbar for
+ *              the Key Manager Vault Console.
+ * Exported API: renderAuditTableView, AuditViewCallbacks
+ */
+
 import { clearElement, el } from "../shared/dom";
 import type { AuditEvent } from "../shared/types";
 import {
@@ -55,7 +65,7 @@ export function createAuditLogView(
 
   const toolbar = el(
     "search",
-    { className: "audit-toolbar", ariaLabel: "Filter audit log" },
+    { className: "audit-toolbar", ariaLabel: "Filter activity log" },
     el(
       "div",
       { className: "km-field audit-filter-select" },
@@ -72,7 +82,7 @@ export function createAuditLogView(
       el(
         "label",
         { className: "km-label", htmlFor: "audit-text-filter" },
-        "Search audit events",
+        "Search activity events",
       ),
       searchInput,
     ),
@@ -86,7 +96,7 @@ export function createAuditLogView(
     el(
       "caption",
       { id: "audit-table-caption", className: "visually-hidden" },
-      "Credential access and command execution audit log",
+      "Session credential activity log",
     ),
     el(
       "thead",
@@ -119,11 +129,11 @@ export function createAuditLogView(
   const emptyBox = el(
     "div",
     { className: "vault-empty", hidden: true },
-    el("h2", { className: "vault-empty-title" }, "No audit events"),
+    el("h2", { className: "vault-empty-title" }, "No activity yet"),
     el(
       "p",
       { className: "vault-empty-desc" },
-      "Audit entries appear here when credentials are used via authenticated_request, run_with_credential, or ssh_command.",
+      "Session activity appears here when credentials are unlocked or used (in-memory only; clears on server restart).",
     ),
   );
 
@@ -231,8 +241,8 @@ export function createAuditLogView(
           if (desc) {
             desc.textContent =
               state.auditLog.length === 0
-                ? "Audit entries appear here when credentials are used via authenticated_request, run_with_credential, or ssh_command."
-                : "No audit entries match the current service or text filter.";
+                ? "Session activity appears here when credentials are unlocked or used (in-memory only; clears on server restart)."
+                : "No activity entries match the current service or text filter.";
           }
           clearElement(tbody);
         } else {

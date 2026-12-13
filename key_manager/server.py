@@ -1,8 +1,16 @@
-"""MCP server for key-manager — agent-facing and MCP App tools.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/server.py
 
-Exposes tools that let the agent discover, check, and use credentials
-without ever seeing the key material, plus capability-gated MCP App tools
-and ``ui://`` HTML resources for interactive vault management.
+MCP server for Key Manager providing model-facing credential discovery and
+zero-leakage proxy execution tools, capability-gated ``km_app_*`` tools, and
+``ui://`` HTML resource handlers for interactive Vault Console and unlock cards.
+
+Exported API Summary:
+  - mcp, list_credentials, credential_status, request_unlock, open_vault: Core MCP discovery/UI tools.
+  - authenticated_request, run_with_credential, ssh_command: Proxy execution tools.
+  - km_app_state, km_app_unlock, km_app_lock, km_app_add_service, km_app_import_secret, km_app_remove_service, km_app_resign_manifest, km_app_vault_init, km_app_vault_migrate, km_app_vault_session, km_app_slot_enroll, km_app_slot_revoke, km_app_change_master_password: App-only tools.
 """
 
 from __future__ import annotations
@@ -14,9 +22,13 @@ import json
 import logging
 import os
 from pathlib import Path
+import posixpath
 import re
 import shlex
+import shutil
+import stat
 import subprocess
+import tempfile
 from typing import Any
 import urllib.parse
 from urllib.parse import urlparse
@@ -152,6 +164,7 @@ class _ServerSocketServer(SocketServer):
             password = request.get("password", "")
             if not isinstance(password, str):
                 return {"ok": False, "error": "Invalid password: expected string"}
+            allow_empty_ssh = bool(request.get("allow_empty_ssh_passphrase", False))
             return asyncio.run(
                 _unlock_service_internal(
                     service=service,
@@ -160,6 +173,7 @@ class _ServerSocketServer(SocketServer):
                     auth_method=auth_method,
                     slot_id=slot_id,
                     tool_name="cli_unlock",
+                    allow_empty_ssh_passphrase=allow_empty_ssh,
                 )
             )
 
@@ -185,7 +199,7 @@ socket_server = _ServerSocketServer(
     socket_path=SOCKET_PATH,
     policy_provider=_resolve_policy_for_ipc,
 )
-audit_log = AuditLog(maxlen=100)
+audit_log = AuditLog(maxlen=100, log_path=KEY_MANAGER_DIR / "audit.jsonl")
 rate_limiter = UnlockRateLimiter(max_attempts=5, cooldown_seconds=60)
 
 # ---------------------------------------------------------------------------
@@ -206,8 +220,7 @@ Agent workflow:
 3. Use `authenticated_request`, `run_with_credential`, or `ssh_command` once
    unlocked.
 
-User CLI (`key-manager`, on $PATH at ~/.local/bin/key-manager or
-/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/key-manager):
+User CLI (`key-manager`, on $PATH at ~/.local/bin/key-manager):
 - Vault v2 setup, legacy v1 migration, hardware/biometric slots, and Master Password:
     key-manager init [--session-mode keychain_plus_tap|password_session_plus_tap] [--enroll macos_touchid|fido2_hmac|windows_hello] [--slot-label "<label>"]
     key-manager migrate [--enroll macos_touchid|fido2_hmac|windows_hello] [--slot-label "<label>"]
@@ -420,6 +433,7 @@ def _vault_security_summary() -> dict[str, Any]:
             "default_tap_slot_id": (
                 default_tap.slot_id if default_tap is not None else None
             ),
+            "manifest_mac_present": bool(meta.manifest_mac),
             "providers": providers,
             "slots": [s.public_summary() for s in meta.slots],
         }
@@ -433,6 +447,7 @@ def _vault_security_summary() -> dict[str, Any]:
         "session_expires_at": None,
         "auto_lock_on_system_sleep": True,
         "default_tap_slot_id": None,
+        "manifest_mac_present": False,
         "providers": providers,
         "slots": [],
     }
@@ -446,10 +461,14 @@ def _build_vault_state(
     del filter, focus_service
     services = [_service_summary(svc) for svc in manifest.list_services()]
     unlocked_count = sum(1 for item in services if item["status"] == "unlocked")
+    manifest_yaml = (
+        manifest.path.read_text(encoding="utf-8") if manifest.path.is_file() else ""
+    )
     return {
         "services": services,
         "audit_log": audit_log.recent(),
         "manifest_path": str(manifest.path),
+        "manifest_yaml": manifest_yaml,
         "unlocked_count": unlocked_count,
         "total_count": len(services),
         "vault_security": _vault_security_summary(),
@@ -499,12 +518,14 @@ async def _acquire_vmk(
             ),
         }
 
-    retry_after = rate_limiter.check(rate_limit_key)
+    retry_after = rate_limiter.check(
+        _VAULT_MASTER_RATE_KEY if vault.is_v2_initialized() else rate_limit_key
+    )
     if retry_after > 0:
         return None, {
             "ok": False,
             "error": (
-                f"Too many failed attempts for '{rate_limit_key}'. "
+                "Too many failed attempts. "
                 f"Try again in {retry_after}s."
             ),
             "retry_after_seconds": retry_after,
@@ -544,7 +565,7 @@ async def _acquire_vmk(
             err_msg = exc.args[0] if exc.args else str(exc)
             return None, {"ok": False, "error": str(err_msg)}
         except ValueError:
-            cooldown = rate_limiter.record_failure(rate_limit_key)
+            cooldown = rate_limiter.record_failure(_VAULT_MASTER_RATE_KEY)
             err_msg = (
                 f"Wrong Master Password. Too many failed attempts; "
                 f"try again in {cooldown}s."
@@ -557,7 +578,7 @@ async def _acquire_vmk(
                 "retry_after_seconds": cooldown,
             }
 
-        rate_limiter.record_success(rate_limit_key)
+        rate_limiter.record_success(_VAULT_MASTER_RATE_KEY)
         return vmk, None
 
     # effective_method == "tap"
@@ -621,7 +642,7 @@ async def _acquire_vmk(
             share_session,
             share_tap,
         )
-        rate_limiter.record_success(rate_limit_key)
+        rate_limiter.record_success(_VAULT_MASTER_RATE_KEY)
         return vmk, None
     except UserCancelledError as exc:
         return None, {
@@ -831,6 +852,9 @@ def _verify_active_policy(
     svc: ServiceConfig, tool_name: str
 ) -> tuple[CredentialEntry | None, str | None]:
     """Verify pinned service policy and v2 manifest_mac before proxy execution."""
+    if sleep_monitor.is_running:
+        sleep_monitor.check_once()
+
     entry = store.get(svc.name)
     if entry is None:
         return None, None
@@ -847,12 +871,14 @@ def _verify_active_policy(
         except (FileNotFoundError, ValueError):
             mac_drift = True
         else:
-            if (
+            if meta.manifest_mac is None:
+                mac_drift = True
+            elif (
                 entry.pinned_manifest_mac is not None
                 and meta.manifest_mac != entry.pinned_manifest_mac
             ):
                 mac_drift = True
-            if meta.manifest_mac is not None:
+            else:
                 if _verified_manifest_state is None or _verified_manifest_state != (
                     meta.manifest_mac,
                     manifest.canonical_sha256(),
@@ -931,19 +957,70 @@ async def _enforce_confirm_each_use(
         zero_bytes(vmk)
 
 
-def _command_is_allowed(exe: str, allowed_cmds: list[str]) -> bool:
-    """Verify leading executable token against ``allowed_commands`` patterns."""
+def _is_untrusted_exec_path(resolved: Path) -> bool:
+    """Return True if *resolved* resides in a temp/cwd directory or is world-writable."""
+    try:
+        resolved_str = str(resolved)
+        tmp_roots = {
+            os.path.realpath("/tmp"),
+            os.path.realpath("/var/tmp"),
+            os.path.realpath(tempfile.gettempdir()),
+        }
+        cwd_real = os.path.realpath(os.getcwd())
+        for root in tmp_roots:
+            if resolved_str == root or resolved_str.startswith(root + os.sep):
+                return True
+        if resolved_str.startswith(cwd_real + os.sep):
+            return True
+        if resolved.exists():
+            mode = resolved.stat().st_mode
+            if mode & stat.S_IWOTH:
+                return True
+            parent_mode = resolved.parent.stat().st_mode
+            if parent_mode & stat.S_IWOTH:
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def _resolve_allowed_command(exe: str, allowed_cmds: list[str]) -> str | None:
+    """Verify leading executable token against ``allowed_commands`` and return pinned exec target."""
     exe_path = Path(exe)
     for pattern in allowed_cmds:
         if "/" in pattern or "\\" in pattern:
-            if exe_path.expanduser() == Path(pattern).expanduser():
-                return True
+            try:
+                resolved_exe = exe_path.expanduser().resolve()
+                resolved_pat = Path(pattern).expanduser().resolve()
+            except OSError:
+                continue
+            if resolved_exe == resolved_pat:
+                return str(resolved_exe)
         else:
-            if exe == pattern or (
-                exe_path.is_absolute() and exe_path.name == pattern
-            ):
-                return True
-    return False
+            resolved_which = shutil.which(pattern)
+            if resolved_which is not None:
+                try:
+                    trusted_path = Path(resolved_which).resolve()
+                except OSError:
+                    continue
+                if _is_untrusted_exec_path(trusted_path):
+                    continue
+                if exe == pattern:
+                    return str(trusted_path)
+                if exe_path.is_absolute():
+                    try:
+                        if exe_path.expanduser().resolve() == trusted_path:
+                            return str(trusted_path)
+                    except OSError:
+                        continue
+            elif exe == pattern:
+                return exe
+    return None
+
+
+def _command_is_allowed(exe: str, allowed_cmds: list[str]) -> bool:
+    """Verify leading executable token against ``allowed_commands`` patterns."""
+    return _resolve_allowed_command(exe, allowed_cmds) is not None
 
 
 def _has_control_chars(value: str) -> bool:
@@ -951,8 +1028,20 @@ def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
 
+def _normalized_url_path(raw_path: str) -> str:
+    """Collapse `.` and `..` segments in a URL path safely."""
+    if not raw_path or raw_path == "/":
+        return "/"
+    norm = posixpath.normpath(raw_path)
+    if not norm.startswith("/"):
+        norm = f"/{norm}"
+    if raw_path.endswith("/") and not norm.endswith("/"):
+        norm += "/"
+    return norm
+
+
 def _resolve_pinned_url(base_url: str, path: str) -> str:
-    """Validate and resolve *path* strictly against *base_url*'s scheme and netloc."""
+    """Validate and resolve *path* strictly against *base_url*'s scheme, netloc, and path prefix."""
     base_clean = (base_url or "").strip()
     if not base_clean:
         raise ValueError("Service auth.base_url must be non-empty")
@@ -984,6 +1073,7 @@ def _resolve_pinned_url(base_url: str, path: str) -> str:
         raise ValueError("Invalid path: leading whitespace before URL scheme")
 
     base_origin = (base_parsed.scheme.lower(), base_parsed.netloc.lower())
+    base_prefix = _normalized_url_path(base_parsed.path or "/").rstrip("/")
 
     if parsed.scheme or path.lower().startswith(("http://", "https://")):
         if parsed.scheme.lower() not in ("http", "https"):
@@ -993,6 +1083,11 @@ def _resolve_pinned_url(base_url: str, path: str) -> str:
         if (parsed.scheme.lower(), parsed.netloc.lower()) != base_origin:
             raise ValueError(
                 "SSRF blocked: URL origin does not match service base_url"
+            )
+        target_norm = _normalized_url_path(parsed.path or "/")
+        if base_prefix and target_norm != base_prefix and not target_norm.startswith(f"{base_prefix}/"):
+            raise ValueError(
+                "SSRF blocked: URL path escapes service base_url path prefix"
             )
         return path
 
@@ -1006,6 +1101,11 @@ def _resolve_pinned_url(base_url: str, path: str) -> str:
         or (final_parsed.scheme.lower(), final_parsed.netloc.lower()) != base_origin
     ):
         raise ValueError("SSRF blocked: resolved URL origin mismatch")
+    target_norm = _normalized_url_path(final_parsed.path or "/")
+    if base_prefix and target_norm != base_prefix and not target_norm.startswith(f"{base_prefix}/"):
+        raise ValueError(
+            "SSRF blocked: resolved URL path escapes service base_url path prefix"
+        )
     return url
 
 
@@ -1424,44 +1524,79 @@ async def authenticated_request(
         async with httpx.AsyncClient(
             timeout=timeout, follow_redirects=False
         ) as client:
-            response = await client.request(
-                method=normalized_method,
-                url=url,
-                json=body,
-                headers=req_headers,
-            )
-
-            if _response_exceeds_limit(response):
-                audit_log.record(
-                    service=service,
-                    tool="authenticated_request",
-                    target=audit_target,
-                    ok=False,
-                    detail="response exceeds 512 KiB",
+            if hasattr(client, "stream"):
+                async with client.stream(
+                    method=normalized_method,
+                    url=url,
+                    json=body,
+                    headers=req_headers,
+                ) as response:
+                    chunks = bytearray()
+                    too_large = False
+                    async for chunk in response.aiter_bytes():
+                        chunks.extend(chunk)
+                        if len(chunks) > MAX_RESPONSE_BYTES:
+                            too_large = True
+                            break
+                    if too_large:
+                        audit_log.record(
+                            service=service,
+                            tool="authenticated_request",
+                            target=audit_target,
+                            ok=False,
+                            detail="response exceeds 512 KiB",
+                        )
+                        return json.dumps({
+                            "error": (
+                                "Response body exceeds maximum size of "
+                                f"{MAX_RESPONSE_BYTES} bytes"
+                            )
+                        })
+                    raw_bytes = bytes(chunks)
+                    encoding = getattr(response, "encoding", None) or "utf-8"
+                    raw_text = raw_bytes.decode(encoding, errors="replace")
+                    status_code = response.status_code
+            else:
+                response = await client.request(
+                    method=normalized_method,
+                    url=url,
+                    json=body,
+                    headers=req_headers,
                 )
-                return json.dumps({
-                    "error": (
-                        "Response body exceeds maximum size of "
-                        f"{MAX_RESPONSE_BYTES} bytes"
+
+                if _response_exceeds_limit(response):
+                    audit_log.record(
+                        service=service,
+                        tool="authenticated_request",
+                        target=audit_target,
+                        ok=False,
+                        detail="response exceeds 512 KiB",
                     )
-                })
+                    return json.dumps({
+                        "error": (
+                            "Response body exceeds maximum size of "
+                            f"{MAX_RESPONSE_BYTES} bytes"
+                        )
+                    })
+                raw_text = response.text
+                status_code = response.status_code
 
             try:
-                response_body = response.json()
+                response_body = json.loads(raw_text)
             except (json.JSONDecodeError, ValueError):
-                response_body = response.text
+                response_body = raw_text
 
             scrubbed_body = _scrub_obj(response_body, store)
             audit_log.record(
                 service=service,
                 tool="authenticated_request",
                 target=audit_target,
-                ok=(200 <= response.status_code < 400),
-                detail=f"HTTP {response.status_code}",
+                ok=(200 <= status_code < 400),
+                detail=f"HTTP {status_code}",
             )
             return json.dumps(
                 {
-                    "status_code": response.status_code,
+                    "status_code": status_code,
                     "body": scrubbed_body,
                 },
                 indent=2,
@@ -1571,21 +1706,24 @@ async def run_with_credential(
             return json.dumps({"error": "Invalid command: must be a non-empty string"})
 
         exe = tokens[0]
-        if allowed_cmds and not _command_is_allowed(exe, allowed_cmds):
-            audit_log.record(
-                service=service,
-                tool="run_with_credential",
-                target=sanitize_command_target(command),
-                ok=False,
-                detail=f"command_not_allowed: {exe}",
-            )
-            return json.dumps({
-                "error": (
-                    f"Command '{exe}' is not in allowed_commands "
-                    f"for service '{service}'."
+        if allowed_cmds:
+            resolved_exe = _resolve_allowed_command(exe, allowed_cmds)
+            if resolved_exe is None:
+                audit_log.record(
+                    service=service,
+                    tool="run_with_credential",
+                    target=sanitize_command_target(command),
+                    ok=False,
+                    detail=f"command_not_allowed: {exe}",
                 )
-            })
-        if exe.startswith(("~/", "~\\")):
+                return json.dumps({
+                    "error": (
+                        f"Command '{exe}' is not in allowed_commands "
+                        f"for service '{service}'."
+                    )
+                })
+            tokens[0] = resolved_exe
+        elif exe.startswith(("~/", "~\\")):
             tokens[0] = str(Path(exe).expanduser())
         run_args = tokens
         use_shell = False
@@ -1731,23 +1869,44 @@ async def ssh_command(
     if confirm_err is not None:
         return confirm_err
 
+    tmp_pub_path: Path | None = None
     try:
         ssh_env = await asyncio.to_thread(private_ssh_agent.build_ssh_env)
         auth_sock = str(private_ssh_agent.auth_sock)
+        ssh_cmd = [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            f"ConnectTimeout={min(timeout, 10)}",
+            "-o",
+            f"IdentityAgent={auth_sock}",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ClearAllForwardings=yes",
+        ]
+        pubkeys = private_ssh_agent.get_service_pubkeys(svc.name)
+        if pubkeys:
+            fd, tmp_name = tempfile.mkstemp(prefix="km-ssh-pub-", suffix=".pub")
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(pubkeys) + "\n")
+                tmp_pub_path = Path(tmp_name)
+                ssh_cmd.extend(["-o", "IdentitiesOnly=yes", "-i", str(tmp_pub_path)])
+            except Exception:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                Path(tmp_name).unlink(missing_ok=True)
+                tmp_pub_path = None
+        ssh_cmd.extend(["--", host, command])
+
         result = await asyncio.to_thread(
             subprocess.run,
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                f"ConnectTimeout={min(timeout, 10)}",
-                "-o",
-                f"IdentityAgent={auth_sock}",
-                "--",
-                host,
-                command,
-            ],
+            ssh_cmd,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -1792,6 +1951,9 @@ async def ssh_command(
             detail=f"SSH command failed: {safe_exc}",
         )
         return json.dumps({"error": f"SSH command failed: {safe_exc}"})
+    finally:
+        if tmp_pub_path is not None:
+            tmp_pub_path.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1816,6 +1978,7 @@ async def _unlock_service_internal(
     slot_id: str | None = None,
     *,
     tool_name: str = "km_app_unlock",
+    allow_empty_ssh_passphrase: bool = False,
 ) -> dict[str, Any]:
     """Shared server-side unlock implementation for MCP App UI and local CLI IPC."""
     global _verified_manifest_state
@@ -1868,31 +2031,28 @@ async def _unlock_service_internal(
         try:
             meta = vault.load_metadata()
             canonical = manifest.canonical_bytes()
-            if meta.manifest_mac is not None:
-                valid_mac = await asyncio.to_thread(
-                    vault.verify_manifest_bytes, canonical, vmk
+            valid_mac = await asyncio.to_thread(
+                vault.verify_manifest_bytes, canonical, vmk
+            )
+            if not valid_mac:
+                audit_log.record(
+                    service=service,
+                    tool=tool_name,
+                    target="policy_mismatch",
+                    ok=False,
+                    detail="policy_mismatch: manifest_mac missing or verification failed",
                 )
-                if not valid_mac:
-                    audit_log.record(
-                        service=service,
-                        tool=tool_name,
-                        target="policy_mismatch",
-                        ok=False,
-                        detail="policy_mismatch: manifest_mac verification failed",
-                    )
-                    return {
-                        "ok": False,
-                        "error": (
-                            "Manifest integrity check failed "
-                            "(manifest_mac mismatch)."
-                        ),
-                    }
-                mac = meta.manifest_mac
-            else:
-                mac = await asyncio.to_thread(
-                    vault.sign_manifest_bytes, canonical, vmk
-                )
-                _sync_active_entries_manifest_mac(mac)
+                return {
+                    "ok": False,
+                    "error": (
+                        "Manifest integrity check failed "
+                        "(manifest_mac missing or mismatch). Review manifest.yaml "
+                        "and re-sign with your Master Password."
+                    ),
+                    "manifest_tampered": True,
+                }
+            assert meta.manifest_mac is not None
+            mac = meta.manifest_mac
             _verified_manifest_state = (mac, manifest.canonical_sha256())
 
             try:
@@ -1968,7 +2128,9 @@ async def _unlock_service_internal(
             ),
         }
 
-    if not isinstance(password, str) or not password:
+    if not isinstance(password, str) or (
+        not password and not (allow_empty_ssh_passphrase and svc.type == ServiceType.SSH)
+    ):
         return {"ok": False, "error": "Password is required."}
 
     retry_after = rate_limiter.check(service)
@@ -2151,6 +2313,7 @@ async def km_app_add_service(
     lock_on_sleep: bool = False,
     confirm_each_use: bool = False,
     ssh_managed_in_vault: bool = False,
+    overwrite: bool = False,
     ctx: Context | None = None,
 ) -> str:
     """Register a service in the manifest and optionally encrypt/unlock its secret."""
@@ -2249,121 +2412,136 @@ async def km_app_add_service(
 
     manifest.load()
 
-    if can_store_vault_secret and secret_value is not None:
-        if vault.is_v2_initialized():
-            vmk, err = await _acquire_vmk(
-                password=vault_password or "",
-                auth_method=auth_method,
-                slot_id=slot_id,
-                reason=f"Encrypt secret for '{service}'",
-                rate_limit_key=service,
+    if (service in manifest or vault.exists(service)) and not overwrite:
+        return json.dumps({
+            "ok": False,
+            "error": (
+                f"Service '{service}' already exists. "
+                "Remove it first or pass overwrite=True to replace it."
+            ),
+        })
+
+    if vault.is_v2_initialized():
+        vmk, err = await _acquire_vmk(
+            password=vault_password or "",
+            auth_method=auth_method,
+            slot_id=slot_id,
+            reason=(
+                f"Encrypt secret for '{service}'"
+                if can_store_vault_secret and secret_value is not None
+                else f"Save service '{service}' in manifest"
+            ),
+            rate_limit_key=_VAULT_MASTER_RATE_KEY,
+        )
+        if err is not None or vmk is None:
+            return json.dumps(err)
+
+        secret_buf: bytearray | None = None
+        try:
+            meta = vault.load_metadata()
+            valid_mac = await asyncio.to_thread(
+                vault.verify_manifest_bytes,
+                manifest.canonical_bytes(),
+                vmk,
             )
-            if err is not None or vmk is None:
-                return json.dumps(err)
+            if not valid_mac:
+                audit_log.record(
+                    service=service,
+                    tool="km_app_add_service",
+                    target="policy_mismatch",
+                    ok=False,
+                    detail="policy_mismatch: manifest_mac missing or verification failed",
+                )
+                return json.dumps({
+                    "ok": False,
+                    "error": (
+                        "Manifest integrity check failed "
+                        "(manifest_mac missing or mismatch). Review manifest.yaml "
+                        "and re-sign with your Master Password."
+                    ),
+                    "manifest_tampered": True,
+                })
 
-            secret_buf: bytearray | None = None
-            try:
-                meta = vault.load_metadata()
-                if meta.manifest_mac is not None:
-                    valid_mac = await asyncio.to_thread(
-                        vault.verify_manifest_bytes,
-                        manifest.canonical_bytes(),
-                        vmk,
-                    )
-                    if not valid_mac:
-                        audit_log.record(
-                            service=service,
-                            tool="km_app_add_service",
-                            target="policy_mismatch",
-                            ok=False,
-                            detail="policy_mismatch: manifest_mac verification failed",
-                        )
-                        return json.dumps({
-                            "ok": False,
-                            "error": (
-                                "Manifest integrity check failed "
-                                "(manifest_mac mismatch)."
-                            ),
-                        })
-
+            if can_store_vault_secret and secret_value is not None:
                 secret_buf = bytearray(secret_value.encode("utf-8"))
                 await asyncio.to_thread(
                     vault.store_with_vmk, service, secret_buf, vmk, meta.vault_id
                 )
-                manifest.add_service(config)
-                manifest.save()
-                mac = await asyncio.to_thread(
-                    vault.sign_manifest_bytes, manifest.canonical_bytes(), vmk
-                )
-                _verified_manifest_state = (mac, manifest.canonical_sha256())
-                _sync_active_entries_manifest_mac(mac)
 
-                if unlock_immediately:
-                    if svc_type == ServiceType.SECRET:
-                        store.load(
-                            service,
-                            secret_buf,
-                            ttl_seconds,
-                            pinned_policy=config.policy_snapshot(),
-                            pinned_manifest_mac=mac,
-                        )
-                    else:
-                        ok, ssh_err = await _load_v2_ssh_material(
-                            service, config, secret_buf, ttl_seconds
-                        )
-                        if not ok:
-                            return json.dumps({
-                                "ok": False,
-                                "error": ssh_err or "SSH unlock failed",
-                            })
-                        store.load(
-                            service,
-                            b"__ssh_agent__",
-                            ttl_seconds,
-                            pinned_policy=config.policy_snapshot(),
-                            pinned_manifest_mac=mac,
-                        )
-            finally:
-                zero_bytes(secret_buf)
-                zero_bytes(vmk)
-        else:
-            assert vault_password is not None
-            secret_buf = bytearray(secret_value.encode("utf-8"))
-            try:
-                await asyncio.to_thread(
-                    vault.store, service, bytes(secret_buf), vault_password
-                )
-                manifest.add_service(config)
-                manifest.save()
-                if unlock_immediately:
-                    if svc_type == ServiceType.SECRET:
-                        store.load(
-                            service,
-                            secret_buf,
-                            ttl_seconds,
-                            pinned_policy=config.policy_snapshot(),
-                        )
-                    else:
-                        ok, ssh_err = await _load_v2_ssh_material(
-                            service, config, secret_buf, ttl_seconds
-                        )
-                        if not ok:
-                            return json.dumps({
-                                "ok": False,
-                                "error": ssh_err or "SSH unlock failed",
-                            })
-                        store.load(
-                            service,
-                            b"__ssh_agent__",
-                            ttl_seconds,
-                            pinned_policy=config.policy_snapshot(),
-                        )
-            finally:
-                zero_bytes(secret_buf)
+            manifest.add_service(config)
+            manifest.save()
+            mac = await asyncio.to_thread(
+                vault.sign_manifest_bytes, manifest.canonical_bytes(), vmk
+            )
+            _verified_manifest_state = (mac, manifest.canonical_sha256())
+            _sync_active_entries_manifest_mac(mac)
+
+            if can_store_vault_secret and secret_value is not None and unlock_immediately:
+                assert secret_buf is not None
+                if svc_type == ServiceType.SECRET:
+                    store.load(
+                        service,
+                        secret_buf,
+                        ttl_seconds,
+                        pinned_policy=config.policy_snapshot(),
+                        pinned_manifest_mac=mac,
+                    )
+                else:
+                    ok, ssh_err = await _load_v2_ssh_material(
+                        service, config, secret_buf, ttl_seconds
+                    )
+                    if not ok:
+                        return json.dumps({
+                            "ok": False,
+                            "error": ssh_err or "SSH unlock failed",
+                        })
+                    store.load(
+                        service,
+                        b"__ssh_agent__",
+                        ttl_seconds,
+                        pinned_policy=config.policy_snapshot(),
+                        pinned_manifest_mac=mac,
+                    )
+        finally:
+            zero_bytes(secret_buf)
+            zero_bytes(vmk)
+    elif can_store_vault_secret and secret_value is not None:
+        assert vault_password is not None
+        secret_buf = bytearray(secret_value.encode("utf-8"))
+        try:
+            await asyncio.to_thread(
+                vault.store, service, bytes(secret_buf), vault_password
+            )
+            manifest.add_service(config)
+            manifest.save()
+            if unlock_immediately:
+                if svc_type == ServiceType.SECRET:
+                    store.load(
+                        service,
+                        secret_buf,
+                        ttl_seconds,
+                        pinned_policy=config.policy_snapshot(),
+                    )
+                else:
+                    ok, ssh_err = await _load_v2_ssh_material(
+                        service, config, secret_buf, ttl_seconds
+                    )
+                    if not ok:
+                        return json.dumps({
+                            "ok": False,
+                            "error": ssh_err or "SSH unlock failed",
+                        })
+                    store.load(
+                        service,
+                        b"__ssh_agent__",
+                        ttl_seconds,
+                        pinned_policy=config.policy_snapshot(),
+                    )
+        finally:
+            zero_bytes(secret_buf)
     else:
         manifest.add_service(config)
         manifest.save()
-        await _clear_v2_manifest_mac()
 
     return json.dumps({"ok": True, "entry": _service_summary(config)})
 
@@ -2436,25 +2614,26 @@ async def km_app_import_secret(
         secret_buf: bytearray | None = None
         try:
             meta = vault.load_metadata()
-            if meta.manifest_mac is not None:
-                valid_mac = await asyncio.to_thread(
-                    vault.verify_manifest_bytes, manifest.canonical_bytes(), vmk
+            valid_mac = await asyncio.to_thread(
+                vault.verify_manifest_bytes, manifest.canonical_bytes(), vmk
+            )
+            if not valid_mac:
+                audit_log.record(
+                    service=service,
+                    tool="km_app_import_secret",
+                    target="policy_mismatch",
+                    ok=False,
+                    detail="policy_mismatch: manifest_mac missing or verification failed",
                 )
-                if not valid_mac:
-                    audit_log.record(
-                        service=service,
-                        tool="km_app_import_secret",
-                        target="policy_mismatch",
-                        ok=False,
-                        detail="policy_mismatch: manifest_mac verification failed",
-                    )
-                    return json.dumps({
-                        "ok": False,
-                        "error": (
-                            "Manifest integrity check failed "
-                            "(manifest_mac mismatch)."
-                        ),
-                    })
+                return json.dumps({
+                    "ok": False,
+                    "error": (
+                        "Manifest integrity check failed "
+                        "(manifest_mac missing or mismatch). Review manifest.yaml "
+                        "and re-sign with your Master Password."
+                    ),
+                    "manifest_tampered": True,
+                })
 
             secret_buf = bytearray(secret_value.encode("utf-8"))
             await asyncio.to_thread(
@@ -2540,9 +2719,13 @@ async def km_app_import_secret(
 async def km_app_remove_service(
     service: str,
     delete_vault_file: bool = False,
+    vault_password: str = "",
+    auth_method: str = "auto",
+    slot_id: str | None = None,
     ctx: Context | None = None,
 ) -> str:
     """Unload, unregister from manifest, and optionally delete a service's vault file."""
+    global _verified_manifest_state
     denied = _require_ui_client(ctx)
     if denied is not None:
         return denied
@@ -2553,26 +2736,117 @@ async def km_app_remove_service(
         return json.dumps({"ok": False, "error": str(exc)})
 
     manifest.load()
-    try:
-        svc = manifest.remove_service(service)
-    except KeyError:
+    if service not in manifest:
         return json.dumps({"ok": False, "error": f"Unknown service: '{service}'"})
 
-    if svc.type == ServiceType.SSH:
-        await asyncio.to_thread(
-            private_ssh_agent.unload_service, svc.name, svc.key_path
+    if vault.is_v2_initialized():
+        vmk, err = await _acquire_vmk(
+            password=vault_password or "",
+            auth_method=auth_method,
+            slot_id=slot_id,
+            reason=f"Remove service '{service}' from manifest",
+            rate_limit_key=_VAULT_MASTER_RATE_KEY,
         )
+        if err is not None or vmk is None:
+            return json.dumps(err)
 
-    store.unload(service)
-    manifest.save()
-    await _clear_v2_manifest_mac()
+        try:
+            valid_mac = await asyncio.to_thread(
+                vault.verify_manifest_bytes, manifest.canonical_bytes(), vmk
+            )
+            if not valid_mac:
+                audit_log.record(
+                    service=service,
+                    tool="km_app_remove_service",
+                    target="policy_mismatch",
+                    ok=False,
+                    detail="policy_mismatch: manifest_mac missing or verification failed",
+                )
+                return json.dumps({
+                    "ok": False,
+                    "error": (
+                        "Manifest integrity check failed "
+                        "(manifest_mac missing or mismatch). Review manifest.yaml "
+                        "and re-sign with your Master Password."
+                    ),
+                    "manifest_tampered": True,
+                })
 
-    deleted_vault_file = vault.delete(service) if delete_vault_file else False
+            svc = manifest.remove_service(service)
+            if svc.type == ServiceType.SSH:
+                await asyncio.to_thread(
+                    private_ssh_agent.unload_service, svc.name, svc.key_path
+                )
+
+            store.unload(service)
+            manifest.save()
+            mac = await asyncio.to_thread(
+                vault.sign_manifest_bytes, manifest.canonical_bytes(), vmk
+            )
+            _verified_manifest_state = (mac, manifest.canonical_sha256())
+            _sync_active_entries_manifest_mac(mac)
+            deleted_vault_file = vault.delete(service) if delete_vault_file else False
+        finally:
+            zero_bytes(vmk)
+    else:
+        svc = manifest.remove_service(service)
+        if svc.type == ServiceType.SSH:
+            await asyncio.to_thread(
+                private_ssh_agent.unload_service, svc.name, svc.key_path
+            )
+        store.unload(service)
+        manifest.save()
+        deleted_vault_file = vault.delete(service) if delete_vault_file else False
+
     return json.dumps({
         "ok": True,
         "service": service,
         "deleted_vault_file": deleted_vault_file,
     })
+
+
+@mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})
+async def km_app_resign_manifest(
+    master_password: str,
+    ctx: Context | None = None,
+) -> str:
+    """Verify Master Password and re-sign manifest.yaml after an out-of-band edit."""
+    global _verified_manifest_state
+    denied = _require_ui_client(ctx)
+    if denied is not None:
+        return denied
+
+    if not vault.is_v2_initialized():
+        return json.dumps({"ok": False, "error": "Vault v2 is not initialized."})
+    if not isinstance(master_password, str) or not master_password:
+        return json.dumps({"ok": False, "error": "Master password is required."})
+
+    vmk, err = await _acquire_vmk(
+        password=master_password,
+        auth_method="password",
+        reason="Re-sign manifest.yaml",
+        rate_limit_key=_VAULT_MASTER_RATE_KEY,
+    )
+    if err is not None or vmk is None:
+        return json.dumps(err)
+
+    try:
+        manifest.load()
+        mac = await asyncio.to_thread(
+            vault.sign_manifest_bytes, manifest.canonical_bytes(), vmk
+        )
+        _verified_manifest_state = (mac, manifest.canonical_sha256())
+        _sync_active_entries_manifest_mac(mac)
+        audit_log.record(
+            service="vault",
+            tool="km_app_resign_manifest",
+            target="manifest.yaml",
+            ok=True,
+            detail="resigned",
+        )
+        return json.dumps({"ok": True, "vault_security": _vault_security_summary()})
+    finally:
+        zero_bytes(vmk)
 
 
 @mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})

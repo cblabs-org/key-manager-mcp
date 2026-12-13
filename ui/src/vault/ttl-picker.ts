@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/ttl-picker.ts
+ * Description: Accessible TTL preset/custom selector and Show/Hide password field
+ *              components shared across Vault Console modals.
+ * Exported API: createTtlPicker, createPasswordInput, TtlPickerHandle, PasswordInputHandle
+ */
+
 import { el } from "../shared/dom";
 import { TTL_PRESETS } from "../shared/ttl";
 
@@ -15,6 +25,7 @@ export function createTtlPicker(options: {
   label?: string;
   ttlPreset: string;
   customTtl: string;
+  inline?: boolean;
   onChange?: (ttlPreset: string, customTtl: string) => void;
 }): TtlPickerHandle {
   const selectId = `${options.idPrefix}-ttl-preset`;
@@ -46,7 +57,7 @@ export function createTtlPicker(options: {
     {
       id: selectId,
       name: `${options.idPrefix}_ttl_preset`,
-      className: "km-select",
+      className: options.inline ? "km-select km-select--compact" : "km-select",
     },
     ...presetOptions,
   );
@@ -56,9 +67,11 @@ export function createTtlPicker(options: {
     id: customId,
     name: `${options.idPrefix}_ttl_custom`,
     type: "text",
-    className: "km-input km-mono",
+    className: options.inline
+      ? "km-input km-input--compact km-mono"
+      : "km-input km-mono",
     value: currentCustom,
-    placeholder: "e.g. 2h30m, 90s",
+    placeholder: "e.g. 2h30m",
     ariaLabel: "Custom TTL duration",
     autocorrect: "off",
     autocapitalize: "none",
@@ -106,8 +119,19 @@ export function createTtlPicker(options: {
 
   const container = el(
     "div",
-    { className: "km-field vault-ttl-picker" },
-    el("label", { className: "km-label", htmlFor: selectId }, options.label ?? "TTL"),
+    {
+      className: options.inline
+        ? "km-field vault-ttl-picker vault-ttl-picker--inline"
+        : "km-field vault-ttl-picker",
+    },
+    el(
+      "label",
+      {
+        className: options.inline ? "visually-hidden" : "km-label",
+        htmlFor: selectId,
+      },
+      options.label ?? "TTL",
+    ),
     el("div", { className: "vault-ttl-picker-row" }, select, customInput),
     errorEl,
   );

@@ -113,19 +113,24 @@ class TestPlatformSec:
         assert sec_file.read_bytes() == b"payload"
         assert stat.S_IMODE(sec_file.stat().st_mode) == 0o600
 
-        # Simulate Windows (`os.name == "nt"`) and verify `icacls` invocations
+        # Simulate Windows (`os.name == "nt"`) and verify `icacls` invocations use resolved SID
         icacls_calls: list[list[str]] = []
 
         def fake_run(cmd: list[str], **kwargs):
+            if cmd[:2] == ["whoami", "/user"]:
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout='"DOMAIN\\AliceTest","S-1-5-21-1000-2000-3000-1001"\n',
+                )
             icacls_calls.append(cmd)
-            return SimpleNamespace(returncode=0)
+            return SimpleNamespace(returncode=0, stdout="")
 
         win_dir_target = tmp_path / "win_dir"
         win_file_target = win_dir_target / "token.txt"
 
         with monkeypatch.context() as mp:
             mp.setattr(os, "name", "nt")
-            mp.setenv("USERNAME", "AliceTest")
+            mp.setenv("USERNAME", "SpoofedAdmin")
             mp.setattr(subprocess, "run", fake_run)
 
             win_dir = secure_mkdir(win_dir_target, 0o700)
@@ -139,14 +144,14 @@ class TestPlatformSec:
                 str(win_dir),
                 "/inheritance:r",
                 "/grant:r",
-                "AliceTest:(OI)(CI)F",
+                "*S-1-5-21-1000-2000-3000-1001:(OI)(CI)F",
             ],
             [
                 "icacls",
                 str(win_file),
                 "/inheritance:r",
                 "/grant:r",
-                "AliceTest:F",
+                "*S-1-5-21-1000-2000-3000-1001:F",
             ],
         ]
 
@@ -181,6 +186,19 @@ class TestSlotSchemaAndMetadata:
         assert params.memory_kib == 65536
         assert params.iterations == 3
         assert params.lanes == 4
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"memory_kib": 2_000_000},
+            {"iterations": 128},
+            {"lanes": 32},
+        ],
+    )
+    def test_argon2_kdf_params_rejects_excessive_bounds(self, kwargs: dict[str, int]) -> None:
+        salt_b64 = base64.b64encode(b"\x01" * ARGON2_SALT_BYTES).decode("ascii")
+        with pytest.raises(ValueError):
+            Argon2KdfParams(salt_b64=salt_b64, **kwargs)
 
     @pytest.mark.parametrize(
         "valid_id",

@@ -200,6 +200,11 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Ensure native [hidden] always wins over component display rules (.btn, .km-banner, etc.) */
+[hidden] {
+  display: none !important;
+}
+
 /* Accessibility utility */
 .visually-hidden:where(:not(:focus-within, :active)) {
   position: absolute !important;

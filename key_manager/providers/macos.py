@@ -1,10 +1,15 @@
-"""macOS Touch ID / Keychain split-key ``UnlockProvider`` (``macos_touchid``).
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/providers/macos.py
 
-All platform work is delegated to the native ``km-darwin-auth`` helper via the
-stdin/stdout JSON runner in :mod:`key_manager.macos_helper`. This module never
-compiles or executes the helper at import time, never raises from
-:meth:`MacOSTouchIDProvider.probe`, and never places secret share material in
-exception messages.
+macOS Touch ID / Keychain split-key ``UnlockProvider`` (``macos_touchid``).
+Delegates hardware presence and Keychain share operations to ``km-darwin-auth`` via
+:mod:`key_manager.macos_helper` without compiling on import or leaking shares.
+
+Exported API Summary:
+  - MacOSTouchIDProvider: Touch ID biometric and Keychain session-share UnlockProvider.
+  - KEYCHAIN_SERVICE_PREFIX, SHARE_LEN: macOS Keychain namespace and split-share constants.
 """
 
 from __future__ import annotations
