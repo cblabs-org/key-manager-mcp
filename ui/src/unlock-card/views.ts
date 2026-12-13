@@ -1,23 +1,38 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/cblabs-org/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/unlock-card/views.ts
+ * Description: Zero-innerHTML state views (`loading`, `locked`, `unlocked`, `unknown`,
+ *              `cancelled`, `error`) and 1s countdown DOM updater for Unlock Card.
+ * Exported API: renderUnlockCard, tickUnlockCardDom, UnlockCardCallbacks
+ */
+
 import { clearElement, el } from "../shared/dom";
 import {
   computeProgressRatio,
   computeRemainingSeconds,
   formatCountdown,
   getTtlUrgency,
+  parseDurationSeconds,
 } from "../shared/ttl";
 import {
-  formatTapUnlockCta,
+  findRiskyInterpreterCommands,
+  formatTapWaitingLabel,
   formatUseTapInsteadLabel,
   isValidServiceName,
+  parseAllowedCommandsInput,
   resolvePrimaryTapSlot,
   type AddServiceInput,
   type ImportSecretInput,
+  type KeySlotSummary,
   type ServiceSummary,
   type ServiceType,
 } from "../shared/types";
 import {
   createMetadataList,
   createPasswordField,
+  createPolicyBadges,
   createServiceHeader,
   createSlotSelectField,
   createStatusFeedback,
@@ -30,7 +45,6 @@ import {
 import {
   buildLockedCliCommand,
   buildUnknownCliHint,
-  formatTapWaitingLabel,
   getCooldownRemainingSeconds,
   resolveEffectiveTtl,
   resolveTapEligibility,
@@ -42,6 +56,51 @@ import {
   type UnlockAuthMode,
   type UnlockCardState,
 } from "./state";
+
+function createTapSwitchBackButtons(
+  eligibility: TapEligibility,
+  activeSlot: KeySlotSummary | null,
+  busy: boolean,
+  onSelectTap: (slotId: string | null) => void,
+): HTMLElement[] {
+  if (!eligibility.canTap) {
+    return [];
+  }
+  const orderedSlots = activeSlot
+    ? [
+        activeSlot,
+        ...eligibility.availableSlots.filter(
+          (s) => s.slot_id !== activeSlot.slot_id,
+        ),
+      ]
+    : eligibility.availableSlots;
+  if (orderedSlots.length === 0) {
+    const fallbackBtn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-ghost btn-sm uc-auth-toggle",
+        disabled: busy,
+      },
+      formatUseTapInsteadLabel(null),
+    );
+    fallbackBtn.addEventListener("click", () => onSelectTap(null));
+    return [fallbackBtn];
+  }
+  return orderedSlots.map((slot) => {
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        className: "btn btn-ghost btn-sm uc-auth-toggle",
+        disabled: busy,
+      },
+      formatUseTapInsteadLabel(slot),
+    );
+    btn.addEventListener("click", () => onSelectTap(slot.slot_id));
+    return btn;
+  });
+}
 
 export interface UnlockCardCallbacks {
   onTtlChange: (ttlPreset: string, customTtl: string) => void;
@@ -518,9 +577,7 @@ function renderLockedUnlockForm(
         disabled: state.busy || cooldownSec > 0,
         dataset: { ucSubmitUnlock: "true" },
       },
-      state.busy
-        ? formatTapWaitingLabel(currentSlot)
-        : formatTapUnlockCta(currentSlot, "unlock"),
+      state.busy ? formatTapWaitingLabel(currentSlot) : "Unlock",
     );
 
     const slotField =
@@ -535,9 +592,6 @@ function renderLockedUnlockForm(
                 eligibility.availableSlots.find((s) => s.slot_id === slotId) ??
                 currentSlot;
               currentSlot = next;
-              if (!state.busy) {
-                submitBtn.textContent = formatTapUnlockCta(currentSlot, "unlock");
-              }
               callbacks.onSlotChange(slotId);
             },
           })
@@ -567,15 +621,13 @@ function renderLockedUnlockForm(
         noValidate: true,
         ariaLabel: `Unlock ${entry.service}`,
       },
-      el("div", { className: "uc-tap-primary-row" }, submitBtn),
       el(
         "div",
-        {
-          className: slotField ? "uc-tap-row uc-tap-row--multi" : "uc-tap-row",
-        },
+        { className: "uc-tap-inline-row" },
+        submitBtn,
         ttlField.container,
-        slotField?.container ?? null,
       ),
+      slotField?.container ?? null,
       tapStatusEl,
       el(
         "div",
@@ -628,23 +680,18 @@ function renderLockedUnlockForm(
     state.busy ? "Unlocking..." : "Unlock",
   );
 
-  const useTapBtn = eligibility.canTap
-    ? el(
-        "button",
-        {
-          type: "button",
-          className: "btn btn-ghost btn-sm uc-auth-toggle",
-          disabled: state.busy,
-        },
-        formatUseTapInsteadLabel(activeSlot),
-      )
-    : null;
-  if (useTapBtn) {
-    useTapBtn.addEventListener("click", () => {
+  const switchTapBtns = createTapSwitchBackButtons(
+    eligibility,
+    activeSlot,
+    state.busy,
+    (slotId) => {
       pwField.clear();
+      if (slotId) {
+        callbacks.onSlotChange(slotId);
+      }
       callbacks.onAuthModeChange("tap");
-    });
-  }
+    },
+  );
 
   const fallbackHint = eligibility.fallbackReason
     ? el("p", { className: "km-hint uc-inline-hint" }, eligibility.fallbackReason)
@@ -659,7 +706,7 @@ function renderLockedUnlockForm(
     },
     fallbackHint,
     el("div", { className: "uc-unlock-row" }, pwField.container, ttlField.container),
-    el("div", { className: "uc-actions" }, submitBtn, useTapBtn, copyCliBtn),
+    el("div", { className: "uc-actions" }, submitBtn, ...switchTapBtns, copyCliBtn),
     !eligibility.isV2 ? createV2UpgradeTip(vaultSecurity) : null,
     feedback.element,
   );
@@ -716,9 +763,30 @@ function renderLockedView(
 
   const errorBanner = renderCooldownErrorBanner(state.inlineError, cooldownSec);
 
+  const requestedSecs = parseDurationSeconds(state.requestedTtl);
+  const defaultSecs = parseDurationSeconds(entry.default_ttl || "4h");
+  const isUnusuallyLongTtl = Boolean(
+    requestedSecs !== null &&
+      (requestedSecs > 8 * 3600 ||
+        (defaultSecs !== null && requestedSecs > defaultSecs * 2)),
+  );
+  const ttlWarningBanner = isUnusuallyLongTtl
+    ? el(
+        "div",
+        { className: "km-banner km-banner--warning", role: "status" },
+        el(
+          "span",
+          null,
+          `Agent requested TTL '${state.requestedTtl}' (service default: '${entry.default_ttl || "4h"}'). Review before unlocking.`,
+        ),
+      )
+    : null;
+
   const bodyNodes: Array<HTMLElement | null> = [
     createServiceHeader(entry),
     createMetadataList(entry),
+    createPolicyBadges(entry),
+    ttlWarningBanner,
     noticeBanner,
     errorBanner,
   ];
@@ -869,13 +937,11 @@ function renderUnlockedView(
           "button",
           {
             type: "submit",
-            className: "btn btn-sm btn-primary",
+            className: "btn btn-primary uc-tap-primary-btn",
             disabled: state.busy || cooldownSec > 0,
             dataset: { ucSubmitUnlock: "true" },
           },
-          state.busy
-            ? formatTapWaitingLabel(currentSlot)
-            : formatTapUnlockCta(currentSlot, "extend"),
+          state.busy ? formatTapWaitingLabel(currentSlot) : "Extend",
         );
 
         const slotField =
@@ -891,12 +957,6 @@ function renderUnlockedView(
                       (s) => s.slot_id === slotId,
                     ) ?? currentSlot;
                   currentSlot = next;
-                  if (!state.busy) {
-                    applyTapBtn.textContent = formatTapUnlockCta(
-                      currentSlot,
-                      "extend",
-                    );
-                  }
                   callbacks.onSlotChange(slotId);
                 },
               })
@@ -934,19 +994,15 @@ function renderUnlockedView(
           errorBanner,
           el(
             "div",
-            {
-              className: slotField
-                ? "uc-tap-row uc-tap-row--multi"
-                : "uc-tap-row",
-            },
+            { className: "uc-tap-inline-row" },
+            applyTapBtn,
             ttlField.container,
-            slotField?.container ?? null,
           ),
+          slotField?.container ?? null,
           tapStatusEl,
           el(
             "div",
-            { className: "uc-actions" },
-            applyTapBtn,
+            { className: "uc-secondary-actions" },
             usePwBtn,
             cancelBtn,
           ),
@@ -993,23 +1049,18 @@ function renderUnlockedView(
           state.busy ? "Applying..." : "Apply TTL",
         );
 
-        const useTapBtn = eligibility.canTap
-          ? el(
-              "button",
-              {
-                type: "button",
-                className: "btn btn-ghost btn-sm uc-auth-toggle",
-                disabled: state.busy,
-              },
-              formatUseTapInsteadLabel(activeSlot),
-            )
-          : null;
-        if (useTapBtn) {
-          useTapBtn.addEventListener("click", () => {
+        const switchTapBtns = createTapSwitchBackButtons(
+          eligibility,
+          activeSlot,
+          state.busy,
+          (slotId) => {
             pwField.clear();
+            if (slotId) {
+              callbacks.onSlotChange(slotId);
+            }
             callbacks.onAuthModeChange("tap");
-          });
-        }
+          },
+        );
 
         cancelBtn.addEventListener("click", () => {
           pwField.clear();
@@ -1040,7 +1091,7 @@ function renderUnlockedView(
             pwField.container,
             ttlField.container,
           ),
-          el("div", { className: "uc-actions" }, applyBtn, useTapBtn, cancelBtn),
+          el("div", { className: "uc-actions" }, applyBtn, ...switchTapBtns, cancelBtn),
         );
 
         form.addEventListener("submit", (event) => {
@@ -1326,7 +1377,7 @@ function renderUnknownView(
     ? el(
         "div",
         { className: "uc-v2-banner" },
-        el("span", { className: "badge badge-info" }, "Encrypted with Vault v2"),
+        el("span", { className: "badge badge-info" }, "Vault v2 Protected"),
         el(
           "span",
           { className: "km-hint" },
@@ -1338,31 +1389,14 @@ function renderUnknownView(
       )
     : null;
 
-  const secretInputsNode = useV2Tap
-    ? slotField
-      ? el(
-          "div",
-          { className: "uc-field-pair" },
-          secretField.container,
-          slotField.container,
-        )
-      : secretField.container
-    : el(
-        "div",
-        { className: "uc-field-pair" },
-        secretField.container,
-        vaultPwField?.container ?? null,
-      );
-
   const secretGroup = el(
     "div",
     {
       className: "uc-type-section",
       hidden: draft.type !== "secret",
     },
-    v2SecretBanner,
     envVarField.container,
-    secretInputsNode,
+    secretField.container,
     el(
       "label",
       { className: "km-checkbox-row", htmlFor: "uc-unknown-unlock-now" },
@@ -1395,6 +1429,136 @@ function renderUnknownView(
     unlockCmdField.container,
   );
 
+  const allowedCommandsField = createTextField({
+    id: "uc-unknown-allowed-commands",
+    name: "allowed_commands",
+    label: "Allowed Commands (optional)",
+    value: draft.allowedCommandsRaw ?? "",
+    mono: true,
+    identifier: true,
+    placeholder: "e.g. gh, stripe, kubectl",
+  });
+  const allowedCommandsRiskWarn = el("p", {
+    className: "km-banner km-banner--warning",
+    role: "status",
+    hidden: true,
+  });
+  const allowShellCheckbox = el("input", {
+    id: "uc-unknown-allow-shell",
+    name: "allow_shell",
+    type: "checkbox",
+    checked: Boolean(draft.allowShell),
+  });
+  const allowShellRow = el(
+    "div",
+    { className: "km-field" },
+    el(
+      "label",
+      { className: "km-checkbox-row", htmlFor: "uc-unknown-allow-shell" },
+      allowShellCheckbox,
+      "Allow unrestricted shell (shell=True)",
+    ),
+    el(
+      "span",
+      { className: "km-hint" },
+      "Off by default (direct exec, no shell metacharacters). Disabled when Allowed Commands is set.",
+    ),
+  );
+  const lockOnSleepCheckbox = el("input", {
+    id: "uc-unknown-lock-on-sleep",
+    name: "lock_on_sleep",
+    type: "checkbox",
+    checked: Boolean(draft.lockOnSleep),
+  });
+  const confirmEachUseCheckbox = el("input", {
+    id: "uc-unknown-confirm-each-use",
+    name: "confirm_each_use",
+    type: "checkbox",
+    checked: Boolean(draft.confirmEachUse),
+  });
+
+  const syncPolicyPreviewUi = (): void => {
+    const raw = allowedCommandsField.input.value;
+    const parsed = parseAllowedCommandsInput(raw);
+    if (parsed.length > 0) {
+      allowShellCheckbox.checked = false;
+      allowShellCheckbox.disabled = true;
+    } else {
+      allowShellCheckbox.disabled = false;
+    }
+    const risky = findRiskyInterpreterCommands(parsed);
+    if (risky.length > 0) {
+      allowedCommandsRiskWarn.textContent =
+        `Caution: ${risky.join(", ")} is a shell/interpreter that can execute arbitrary code and read injected secrets.`;
+      allowedCommandsRiskWarn.hidden = false;
+    } else {
+      allowedCommandsRiskWarn.textContent = "";
+      allowedCommandsRiskWarn.hidden = true;
+    }
+  };
+
+  allowedCommandsField.input.addEventListener("input", () => {
+    callbacks.onDraftChange({ allowedCommandsRaw: allowedCommandsField.input.value });
+    syncPolicyPreviewUi();
+  });
+  allowShellCheckbox.addEventListener("change", () => {
+    callbacks.onDraftChange({ allowShell: allowShellCheckbox.checked });
+  });
+  lockOnSleepCheckbox.addEventListener("change", () => {
+    callbacks.onDraftChange({ lockOnSleep: lockOnSleepCheckbox.checked });
+  });
+  confirmEachUseCheckbox.addEventListener("change", () => {
+    callbacks.onDraftChange({ confirmEachUse: confirmEachUseCheckbox.checked });
+  });
+  syncPolicyPreviewUi();
+
+  const policyDetails = el(
+    "details",
+    {
+      className: "uc-details",
+      open: Boolean(
+        draft.allowedCommandsRaw ||
+          draft.allowShell ||
+          draft.lockOnSleep ||
+          draft.confirmEachUse,
+      ),
+    },
+    el("summary", null, "Execution & Security Policy (optional)"),
+    el(
+      "div",
+      { className: "uc-details-body" },
+      el(
+        "div",
+        { className: "km-field", hidden: draft.type !== "secret" },
+        allowedCommandsField.container,
+        allowedCommandsRiskWarn,
+      ),
+      el("div", { hidden: draft.type !== "secret" }, allowShellRow),
+      el(
+        "label",
+        { className: "km-checkbox-row", htmlFor: "uc-unknown-lock-on-sleep" },
+        lockOnSleepCheckbox,
+        "Lock on system sleep",
+      ),
+      el(
+        "label",
+        { className: "km-checkbox-row", htmlFor: "uc-unknown-confirm-each-use" },
+        confirmEachUseCheckbox,
+        "Confirm each use",
+      ),
+    ),
+  );
+
+  const v2AuthSection = el(
+    "div",
+    {
+      className: "uc-type-section",
+      hidden: !(eligibility.isV2 || draft.type === "secret"),
+    },
+    v2SecretBanner,
+    useV2Tap ? slotField?.container ?? null : vaultPwField?.container ?? null,
+  );
+
   const submitBtn = el(
     "button",
     {
@@ -1403,7 +1567,7 @@ function renderUnknownView(
       disabled: state.busy,
     },
     state.busy
-      ? useV2Tap && draft.type === "secret"
+      ? useV2Tap
         ? formatTapWaitingLabel(currentSlot)
         : "Saving..."
       : draft.type === "secret" && draft.unlockImmediately
@@ -1419,7 +1583,6 @@ function renderUnknownView(
             type: "button",
             className: "btn btn-ghost btn-sm uc-auth-toggle",
             disabled: state.busy,
-            hidden: draft.type !== "secret",
           },
           useV2Tap ? "Try another way" : formatUseTapInsteadLabel(activeSlot),
         )
@@ -1436,12 +1599,20 @@ function renderUnknownView(
     secretGroup.hidden = selectedType !== "secret";
     sshGroup.hidden = selectedType !== "ssh";
     oauthGroup.hidden = selectedType !== "oauth";
+    v2AuthSection.hidden = !(eligibility.isV2 || selectedType === "secret");
+    const cmdParent = allowedCommandsField.container.parentElement;
+    if (cmdParent) cmdParent.hidden = selectedType !== "secret";
+    if (allowShellRow.parentElement) {
+      allowShellRow.parentElement.hidden = selectedType !== "secret";
+    }
     if (authToggleBtn) {
-      authToggleBtn.hidden = selectedType !== "secret";
+      authToggleBtn.hidden = false;
     }
     secretField.input.required = selectedType === "secret" && unlockNow;
     if (vaultPwField) {
-      vaultPwField.input.required = selectedType === "secret" && unlockNow;
+      vaultPwField.input.required = eligibility.isV2
+        ? true
+        : selectedType === "secret" && unlockNow;
     }
     if (!state.busy) {
       submitBtn.textContent =
@@ -1450,6 +1621,7 @@ function renderUnknownView(
           : "Register Service";
     }
   };
+  syncUnknownTypeUI(draft.type, draft.unlockImmediately);
 
   let currentType: ServiceType = draft.type;
   const typeOptions: ReadonlyArray<{ value: ServiceType; label: string }> = [
@@ -1509,7 +1681,7 @@ function renderUnknownView(
   });
 
   const tapStatusEl =
-    useV2Tap && state.busy && draft.type === "secret"
+    useV2Tap && state.busy
       ? createTapStatusPill(formatTapWaitingLabel(currentSlot))
       : null;
 
@@ -1531,6 +1703,8 @@ function renderUnknownView(
     secretGroup,
     sshGroup,
     oauthGroup,
+    policyDetails,
+    v2AuthSection,
     tapStatusEl,
     el(
       "div",
@@ -1564,6 +1738,10 @@ function renderUnknownView(
       sshHost: sshHostField.input.value,
       unlockCommand: unlockCmdField.input.value,
       unlockImmediately: unlockNowCheckbox.checked,
+      allowedCommandsRaw: allowedCommandsField.input.value,
+      allowShell: allowShellCheckbox.checked,
+      lockOnSleep: lockOnSleepCheckbox.checked,
+      confirmEachUse: confirmEachUseCheckbox.checked,
     };
 
     const validation = validateUnknownRegisterForm(

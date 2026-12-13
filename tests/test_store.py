@@ -74,6 +74,13 @@ class TestParseDuration:
         with pytest.raises(ValueError, match="Could not parse"):
             parse_duration(bad_duration)
 
+    def test_duration_exceeding_7_days_raises(self):
+        assert parse_duration("7d" if False else "168h") == 7 * 24 * 3600
+        with pytest.raises(ValueError, match="exceeds maximum allowed TTL"):
+            parse_duration("169h")
+        with pytest.raises(ValueError, match="exceeds maximum allowed TTL"):
+            parse_duration(str(7 * 24 * 3600 + 1))
+
 
 class TestFormatDuration:
     """Tests for the duration formatter."""
@@ -214,7 +221,11 @@ class TestSocketIPC:
         # Use /tmp for the socket — macOS has a 104-byte AF_UNIX path limit
         # and pytest's tmp_path is often too long.
         import tempfile
-        sock_fd, sock_file = tempfile.mkstemp(prefix="km_", suffix=".sock", dir="/tmp")
+        sock_fd, sock_file = tempfile.mkstemp(
+            prefix="km_",
+            suffix=".sock",
+            dir="/tmp" if os.name != "nt" else None,
+        )
         os.close(sock_fd)
         os.unlink(sock_file)  # SocketServer will create it
         sock_path = Path(sock_file)
@@ -279,6 +290,10 @@ class TestSocketIPC:
         assert store.get_value("svc") == b"the-secret"
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="AF_UNIX socket hardening tests are POSIX-only; Windows uses loopback TCP IPC",
+)
 class TestSocketHardening:
     """Tests for socket permissions, timeouts, validation, and stale/live checks."""
 
@@ -684,6 +699,10 @@ class TestAuthenticatedCrossPlatformIPC:
         finally:
             sock.close()
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="AF_UNIX descriptor test is POSIX-only; TCP descriptor tested separately",
+    )
     def test_canonical_sock_path_creates_ipc_token_and_json_and_cleans_up(self):
         with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
             km_dir = Path(tmpdir) / ".key-manager"
@@ -711,6 +730,10 @@ class TestAuthenticatedCrossPlatformIPC:
             assert not (km_dir / "ipc.token").exists()
             assert not (km_dir / "ipc.json").exists()
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="Uses raw AF_UNIX frames; TCP auth tested separately",
+    )
     def test_mutating_actions_reject_missing_or_wrong_token(self):
         assert MUTATING_IPC_ACTIONS == frozenset({"load", "unload", "unload_all"})
         with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
@@ -720,9 +743,15 @@ class TestAuthenticatedCrossPlatformIPC:
             server.start()
             client = SocketClient(socket_path=sock_path)
             try:
-                # Non-mutating actions succeed without token
+                # Health check ping succeeds without token, but status/is_unlocked require token
                 assert self._raw_unix_request(sock_path, {"action": "ping"})["ok"] is True
-                assert self._raw_unix_request(sock_path, {"action": "status"})["ok"] is True
+                for unauth_action in ("status", "is_unlocked"):
+                    req = {"action": unauth_action}
+                    if unauth_action == "is_unlocked":
+                        req["service"] = "svc"
+                    resp = self._raw_unix_request(sock_path, req)
+                    assert resp["ok"] is False
+                    assert "Unauthorized" in resp["error"]
 
                 # Load/unload/unload_all without token or with wrong token are rejected
                 for bad_token in (None, "", "wrong-token", 123):
@@ -742,6 +771,20 @@ class TestAuthenticatedCrossPlatformIPC:
                 # Load via authenticated SocketClient succeeds
                 assert client.load_credential("svc", b"real-secret", 60)["ok"] is True
                 assert store.is_unlocked("svc")
+                assert client.status()["ok"] is True
+                assert client.is_unlocked("svc")["unlocked"] is True
+
+                # TTL > MAX_TTL_SECONDS via raw IPC is rejected
+                over_ttl_req = {
+                    "action": "load",
+                    "service": "svc2",
+                    "value": base64.b64encode(b"secret").decode(),
+                    "ttl": 7 * 24 * 3600 + 10,
+                    "token": server.token_path.read_text(encoding="utf-8").strip(),
+                }
+                over_resp = self._raw_unix_request(sock_path, over_ttl_req)
+                assert over_resp["ok"] is False
+                assert "604800" in over_resp["error"]
 
                 # Unauthenticated unload and unload_all are rejected without mutating store
                 for action in ("unload", "unload_all"):
@@ -827,3 +870,26 @@ class TestAuthenticatedCrossPlatformIPC:
         client = SocketClient(socket_path=sock_path)
         with pytest.raises(ValueError, match="non-loopback"):
             client.ping()
+
+    def test_persisted_audit_log_writes_and_rotates(self, tmp_path: Path):
+        from key_manager.store import AuditLog
+
+        log_file = tmp_path / "audit.jsonl"
+        audit = AuditLog(maxlen=50, log_path=log_file, max_file_bytes=1024)
+        for idx in range(25):
+            audit.record(
+                f"svc-{idx}",
+                "authenticated_request",
+                "GET /v1/items",
+                ok=True,
+                detail="200 OK",
+            )
+        assert log_file.is_file()
+        if os.name != "nt":
+            assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
+        backup = tmp_path / "audit.jsonl.1"
+        assert backup.is_file()
+        if os.name != "nt":
+            assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+        lines = log_file.read_text(encoding="utf-8").strip().splitlines()
+        assert all("service" in json.loads(line) for line in lines)

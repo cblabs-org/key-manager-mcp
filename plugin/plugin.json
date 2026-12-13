@@ -1,12 +1,12 @@
 {
   "name": "key-manager",
   "displayName": "Key Manager",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Vault v2 envelope-encrypted credential vault with biometric (Touch ID / Windows Hello) and FIDO2 hardware-key tap unlock, policy-pinned zero-leakage execution proxy (authenticated_request, run_with_credential, ssh_command), and interactive MCP App UI (open_vault, request_unlock).",
   "logo": "assets/logo.svg",
   "repository": {
     "type": "git",
-    "url": "https://github.com/matthewmcneill/key-manager-mcp"
+    "url": "https://github.com/cblabs-org/key-manager-mcp"
   },
   "suggestedPrompts": [
     "Open the Key Manager vault console to manage credentials, key slots, and audit logs",

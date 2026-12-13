@@ -185,10 +185,12 @@ class TestAddSshKeyWithAskpass:
         assert observed["askpass_require"] == "force"
         assert observed["passphrase_env"] == passphrase
         assert observed["display"]
-        assert observed["dir_mode"] == 0o700
-        assert observed["script_mode"] == 0o700
+        if os.name != "nt":
+            assert observed["dir_mode"] == 0o700
+            assert observed["script_mode"] == 0o700
         assert passphrase not in str(observed["script_text"])
-        assert "$KM_SSH_PASSPHRASE" in str(observed["script_text"])
+        expected_var_ref = "!KM_SSH_PASSPHRASE!" if os.name == "nt" else "$KM_SSH_PASSPHRASE"
+        assert expected_var_ref in str(observed["script_text"])
 
         # Cleaned up in finally
         assert not Path(observed["script_path"]).exists()  # type: ignore[arg-type]
@@ -215,21 +217,24 @@ class TestAddSshKeyWithAskpass:
 
         monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/global.sock")
         monkeypatch.setenv("SSH_AGENT_PID", "1111")
-        monkeypatch.setattr(ssh.os, "name", "nt")
-        monkeypatch.setattr(ssh.subprocess, "run", fake_run)
+        with monkeypatch.context() as mp:
+            mp.setattr(ssh.os, "name", "nt")
+            mp.setattr(ssh.subprocess, "run", fake_run)
 
-        ok, msg = ssh.add_ssh_key_with_askpass(
-            key_file,
-            passphrase,
-            300,
-            auth_sock=r"\\.\pipe\km-ssh-agent-test",
-        )
+            ok, msg = ssh.add_ssh_key_with_askpass(
+                key_file,
+                passphrase,
+                300,
+                auth_sock=r"\\.\pipe\km-ssh-agent-test",
+            )
         assert ok is True
         assert msg == ""
         assert observed["auth_sock"] == r"\\.\pipe\km-ssh-agent-test"
         assert observed["agent_pid"] is None
         assert observed["script_name"] == "askpass.bat"
-        assert "%KM_SSH_PASSPHRASE%" in str(observed["script_text"])
+        assert "EnableDelayedExpansion" in str(observed["script_text"])
+        assert "!KM_SSH_PASSPHRASE!" in str(observed["script_text"])
+        assert "%KM_SSH_PASSPHRASE%" not in str(observed["script_text"])
         assert passphrase not in str(observed["script_text"])
         assert not native_path(observed["tmp_dir"]).exists()  # type: ignore[arg-type]
 
@@ -362,18 +367,20 @@ class TestAddSshKeyFromMemory:
                 ).encode("utf-8"),
             )
 
-        monkeypatch.setattr(ssh.os, "name", "nt")
-        monkeypatch.setattr(ssh.subprocess, "run", fake_run)
+        with monkeypatch.context() as mp:
+            mp.setattr(ssh.os, "name", "nt")
+            mp.setattr(ssh.subprocess, "run", fake_run)
 
-        ok, msg = ssh.add_ssh_key_from_memory(
-            key_bytes,
-            60,
-            passphrase=passphrase,
-            auth_sock=r"\\.\pipe\km-ssh-agent-win",
-        )
+            ok, msg = ssh.add_ssh_key_from_memory(
+                key_bytes,
+                60,
+                passphrase=passphrase,
+                auth_sock=r"\\.\pipe\km-ssh-agent-win",
+            )
         assert ok is False
         assert observed["script_name"] == "askpass.bat"
-        assert "%KM_SSH_PASSPHRASE%" in str(observed["script_text"])
+        assert "EnableDelayedExpansion" in str(observed["script_text"])
+        assert "!KM_SSH_PASSPHRASE!" in str(observed["script_text"])
         assert observed["auth_sock"] == r"\\.\pipe\km-ssh-agent-win"
         assert passphrase not in msg
         assert "supersecretkeyline123456" not in msg
@@ -385,6 +392,10 @@ class TestAddSshKeyFromMemory:
 class TestPrivateSshAgentUnit:
     """Mocked unit tests for PrivateSshAgent isolation and guardrails."""
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="Unix domain socket overwrite guard is POSIX-only",
+    )
     def test_refuses_to_overwrite_non_socket_regular_file(self, tmp_path: Path):
         # Test both a short (<100 byte) path and a deep (>100 byte) path
         with ssh.tempfile.TemporaryDirectory(prefix="km-test-", dir="/tmp") as short_dir:
@@ -440,30 +451,32 @@ class TestPrivateSshAgentUnit:
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
             raise AssertionError(f"Unexpected command: {cmd}")
 
-        monkeypatch.setattr(ssh.os, "name", "nt")
-        monkeypatch.setattr(ssh.subprocess, "Popen", fake_popen)
-        monkeypatch.setattr(ssh.subprocess, "run", fake_run)
         monkeypatch.setenv("SSH_AUTH_SOCK", r"\\.\pipe\openssh-ssh-agent")
         monkeypatch.setenv("SSH_AGENT_PID", "5555")
 
-        agent = ssh.PrivateSshAgent()
-        try:
-            sock = agent.ensure_started()
-            sock_str = str(sock)
-            assert sock_str.startswith(r"\\.\pipe\km-ssh-agent-")
-            assert sock_str != r"\\.\pipe\openssh-ssh-agent"
-            assert popen_cmds == [["ssh-agent", "-D", "-a", sock_str]]
-            assert probe_envs and probe_envs[0]["SSH_AUTH_SOCK"] == sock_str
-            assert "SSH_AGENT_PID" not in probe_envs[0]
+        with monkeypatch.context() as mp:
+            mp.setattr(ssh.os, "name", "nt")
+            mp.setattr(ssh.subprocess, "Popen", fake_popen)
+            mp.setattr(ssh.subprocess, "run", fake_run)
 
-            env = agent.build_ssh_env()
-            assert env["SSH_AUTH_SOCK"] == sock_str
-            assert "SSH_AGENT_PID" not in env
-            # Global environment remains untouched
-            assert os.environ["SSH_AUTH_SOCK"] == r"\\.\pipe\openssh-ssh-agent"
-            assert os.environ["SSH_AGENT_PID"] == "5555"
-        finally:
-            agent.stop()
+            agent = ssh.PrivateSshAgent()
+            try:
+                sock = agent.ensure_started()
+                sock_str = str(sock)
+                assert sock_str.startswith(r"\\.\pipe\km-ssh-agent-")
+                assert sock_str != r"\\.\pipe\openssh-ssh-agent"
+                assert popen_cmds == [["ssh-agent", "-D", "-a", sock_str]]
+                assert probe_envs and probe_envs[0]["SSH_AUTH_SOCK"] == sock_str
+                assert "SSH_AGENT_PID" not in probe_envs[0]
+
+                env = agent.build_ssh_env()
+                assert env["SSH_AUTH_SOCK"] == sock_str
+                assert "SSH_AGENT_PID" not in env
+                # Global environment remains untouched
+                assert os.environ["SSH_AUTH_SOCK"] == r"\\.\pipe\openssh-ssh-agent"
+                assert os.environ["SSH_AGENT_PID"] == "5555"
+            finally:
+                agent.stop()
 
     def test_build_ssh_env_strips_agent_pid_and_overrides_auth_sock(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -560,7 +573,7 @@ class TestPrivateSshAgentUnit:
 
 
 @pytest.mark.skipif(
-    shutil.which("ssh-agent") is None or shutil.which("ssh-keygen") is None,
+    os.name == "nt" or shutil.which("ssh-agent") is None or shutil.which("ssh-keygen") is None,
     reason="ssh-agent or ssh-keygen not available",
 )
 class TestPrivateSshAgentIntegration:

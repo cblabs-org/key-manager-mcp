@@ -1,8 +1,16 @@
-"""User-facing CLI for key-manager.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/cblabs-org/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/cli.py
 
-All password prompts use getpass — passwords never echo to terminal,
-never pass through the agent. This CLI communicates with the running
-MCP server via an authenticated local IPC socket.
+User-facing terminal CLI for `key-manager`. All password and secret prompts use
+``getpass`` directly on the user's terminal and communicate with the running MCP server
+over authenticated local IPC.
+
+Exported API Summary:
+  - build_parser, main: CLI argument parser and entrypoint.
+  - cmd_init, cmd_migrate, cmd_slot, cmd_passwd, cmd_resign_manifest: Vault v2 lifecycle commands.
+  - cmd_status, cmd_add, cmd_import, cmd_unlock, cmd_lock, cmd_encrypt, cmd_generate, cmd_remove: Daily credential commands.
 """
 
 from __future__ import annotations
@@ -123,13 +131,29 @@ def _sign_manifest_if_present(vault: Vault, manifest: Manifest, vmk: bytearray) 
         vault.sign_manifest_bytes(manifest.canonical_bytes(), vmk)
 
 
-def _clear_manifest_mac_if_v2(vault: Vault) -> None:
-    """Clear stale manifest_mac after a CLI manifest mutation without VMK unwrap."""
-    if vault.is_v2_initialized():
-        meta = vault.load_metadata()
-        if meta.manifest_mac is not None:
-            meta.manifest_mac = None
-            vault.save_metadata(meta)
+def _acquire_verified_v2_vmk(
+    vault: Vault,
+    manifest: Manifest,
+    *,
+    reason: str,
+    use_password: bool = False,
+    slot_id: str | None = None,
+) -> bytearray:
+    """Acquire VMK and verify existing manifest_mac (exits cleanly on mismatch/missing)."""
+    vmk = _acquire_cli_v2_vmk(
+        vault,
+        reason=reason,
+        use_password=use_password,
+        slot_id=slot_id,
+    )
+    if not vault.verify_manifest_bytes(manifest.canonical_bytes(), vmk):
+        zero_bytes(vmk)
+        print(
+            "❌ Manifest integrity check failed (manifest_mac missing or mismatch).\n"
+            "   Review ~/.key-manager/manifest.yaml and run `key-manager resign-manifest` to re-sign."
+        )
+        sys.exit(1)
+    return vmk
 
 
 def _enroll_tap_slot(
@@ -198,6 +222,7 @@ def _ipc_unlock(
     auth_method: str,
     slot_id: str | None = None,
     password: str = "",
+    allow_empty_ssh_passphrase: bool = False,
 ) -> dict[str, Any]:
     """Send an authenticated server-side unlock request over local IPC."""
     if hasattr(client, "timeout"):
@@ -211,6 +236,8 @@ def _ipc_unlock(
         "slot_id": slot_id,
         "password": password,
     }
+    if allow_empty_ssh_passphrase:
+        payload["allow_empty_ssh_passphrase"] = True
     token_path = getattr(client, "token_path", None)
     if isinstance(token_path, Path) and token_path.is_file():
         payload["token"] = token_path.read_text(encoding="utf-8").strip()
@@ -695,7 +722,8 @@ def _unlock_secret(svc: ServiceConfig, ttl_seconds: int, ttl_str: str) -> None:
 
 
 def _unlock_ssh(svc: ServiceConfig, ttl_seconds: int, ttl_str: str) -> None:
-    """Unlock an SSH key by loading it into ssh-agent."""
+    """Unlock a linked SSH key into the isolated PrivateSshAgent via authenticated IPC."""
+    del ttl_seconds
     key_path = Path(svc.key_path).expanduser()
 
     if not key_path.exists():
@@ -703,20 +731,27 @@ def _unlock_ssh(svc: ServiceConfig, ttl_seconds: int, ttl_str: str) -> None:
         print(f"   Generate it with: ssh-keygen -t ed25519 -f {key_path}")
         sys.exit(1)
 
-    print(f"🔐 Loading SSH key into ssh-agent (expires in {ttl_str})...")
-    result = subprocess.run(
-        ["ssh-add", "-t", str(ttl_seconds), str(key_path)],
-    )
+    client = _client()
+    if not client.ping():
+        print("⚠️  Key-manager MCP server is not running.")
+        print("   Start the MCP server first, then try again.")
+        sys.exit(1)
 
-    if result.returncode == 0:
-        # Also notify the MCP server so it can track status
-        client = _client()
-        if client.ping():
-            # Store a marker value (not the key itself!) so status works
-            client.load_credential(svc.name, b"__ssh_agent__", ttl_seconds)
-        print(f"✅ {svc.name} unlocked via ssh-agent (expires in {ttl_str})")
+    passphrase = getpass.getpass(
+        f"🔐 SSH passphrase for '{svc.name}' (leave blank if unprotected): "
+    )
+    resp = _ipc_unlock(
+        client,
+        svc.name,
+        ttl_str,
+        auth_method="password",
+        password=passphrase,
+        allow_empty_ssh_passphrase=True,
+    )
+    if resp.get("ok"):
+        print(f"✅ {svc.name} unlocked in isolated PrivateSshAgent (expires in {ttl_str})")
     else:
-        print("❌ Failed to load SSH key into ssh-agent.")
+        print(f"❌ {resp.get('error', 'Failed to load SSH key into PrivateSshAgent.')}")
         sys.exit(1)
 
 
@@ -846,9 +881,26 @@ def cmd_add(args: argparse.Namespace) -> None:
     if args.ttl is not None:
         _parse_ttl(args.ttl)
 
+    use_password = bool(getattr(args, "password", False))
+    slot_id = getattr(args, "slot", None)
+    if slot_id is not None:
+        try:
+            validate_slot_id(slot_id)
+        except ValueError as exc:
+            print(f"❌ {exc}")
+            sys.exit(1)
+
     manifest = _manifest()
+    vault = _vault()
+    force = bool(getattr(args, "force", False))
+    if (name in manifest or vault.exists(name)) and not force:
+        print(f"❌ Service '{name}' already exists. Pass --force to replace it.")
+        sys.exit(1)
+
     svc_type = ServiceType(args.type)
     allowed_commands = list(getattr(args, "allow_cmd", None) or [])
+    allow_shell_flag = getattr(args, "allow_shell", False)
+    allow_shell: bool | None = True if allow_shell_flag else None
     lock_on_sleep = bool(getattr(args, "lock_on_sleep", False))
     confirm_each_use = bool(getattr(args, "confirm_each_use", False))
 
@@ -859,6 +911,7 @@ def cmd_add(args: argparse.Namespace) -> None:
             description=args.description or "",
             default_ttl=args.ttl or "4h",
             allowed_commands=allowed_commands,
+            allow_shell=allow_shell,
             lock_on_sleep=lock_on_sleep,
             confirm_each_use=confirm_each_use,
         )
@@ -868,6 +921,13 @@ def cmd_add(args: argparse.Namespace) -> None:
 
     if svc_type == ServiceType.SECRET:
         if args.env_var:
+            try:
+                from key_manager.manifest import validate_env_var_name
+
+                validate_env_var_name(args.env_var)
+            except ValueError as exc:
+                print(f"❌ {exc}")
+                sys.exit(1)
             config.env_var = args.env_var
         if args.base_url:
             config.auth = AuthConfig(
@@ -887,9 +947,23 @@ def cmd_add(args: argparse.Namespace) -> None:
         if args.unlock_command:
             config.unlock_command = args.unlock_command
 
-    manifest.add_service(config)
-    manifest.save()
-    _clear_manifest_mac_if_v2(_vault())
+    if vault.is_v2_initialized():
+        vmk = _acquire_verified_v2_vmk(
+            vault,
+            manifest,
+            reason=f"Add service '{name}' to manifest",
+            use_password=use_password,
+            slot_id=slot_id,
+        )
+        try:
+            manifest.add_service(config)
+            manifest.save()
+            vault.sign_manifest_bytes(manifest.canonical_bytes(), vmk)
+        finally:
+            zero_bytes(vmk)
+    else:
+        manifest.add_service(config)
+        manifest.save()
     print(f"✅ Service '{name}' added to manifest")
 
 
@@ -1071,7 +1145,17 @@ def cmd_generate(args: argparse.Namespace) -> None:
     if args.ttl is not None:
         _parse_ttl(args.ttl)
 
+    use_password = bool(getattr(args, "password", False))
+    slot_id = getattr(args, "slot", None)
+    if slot_id is not None:
+        try:
+            validate_slot_id(slot_id)
+        except ValueError as exc:
+            print(f"❌ {exc}")
+            sys.exit(1)
+
     manifest = _manifest()
+    vault = _vault()
     algorithm = args.algorithm or "ed25519"
     key_path = (
         Path(args.path).expanduser()
@@ -1084,27 +1168,40 @@ def cmd_generate(args: argparse.Namespace) -> None:
         print("   Remove it first or choose a different path.")
         sys.exit(1)
 
-    print(f"🔑 Generating {algorithm} key pair...")
-    result = subprocess.run(
-        ["ssh-keygen", "-t", algorithm, "-f", str(key_path), "-C", f"key-manager:{service}"],
-    )
+    vmk: bytearray | None = None
+    if vault.is_v2_initialized():
+        vmk = _acquire_verified_v2_vmk(
+            vault,
+            manifest,
+            reason=f"Register generated SSH service '{service}'",
+            use_password=use_password,
+            slot_id=slot_id,
+        )
 
-    if result.returncode != 0:
-        print("❌ Key generation failed.")
-        sys.exit(1)
+    try:
+        print(f"🔑 Generating {algorithm} key pair...")
+        result = subprocess.run(
+            ["ssh-keygen", "-t", algorithm, "-f", str(key_path), "-C", f"key-manager:{service}"],
+        )
 
-    # Add to manifest
-    config = ServiceConfig(
-        name=service,
-        type=ServiceType.SSH,
-        description=args.description or f"SSH key ({algorithm})",
-        key_path=str(key_path),
-        ssh_host=args.ssh_host or "",
-        default_ttl=args.ttl or "4h",
-    )
-    manifest.add_service(config)
-    manifest.save()
-    _clear_manifest_mac_if_v2(_vault())
+        if result.returncode != 0:
+            print("❌ Key generation failed.")
+            sys.exit(1)
+
+        config = ServiceConfig(
+            name=service,
+            type=ServiceType.SSH,
+            description=args.description or f"SSH key ({algorithm})",
+            key_path=str(key_path),
+            ssh_host=args.ssh_host or "",
+            default_ttl=args.ttl or "4h",
+        )
+        manifest.add_service(config)
+        manifest.save()
+        if vmk is not None:
+            vault.sign_manifest_bytes(manifest.canonical_bytes(), vmk)
+    finally:
+        zero_bytes(vmk)
 
     print("✅ Key pair generated:")
     print(f"   Private: {key_path}")
@@ -1115,16 +1212,39 @@ def cmd_generate(args: argparse.Namespace) -> None:
 def cmd_remove(args: argparse.Namespace) -> None:
     """Remove a service from the manifest."""
     service = _validate_service(args.service)
-    manifest = _manifest()
+    use_password = bool(getattr(args, "password", False))
+    slot_id = getattr(args, "slot", None)
+    if slot_id is not None:
+        try:
+            validate_slot_id(slot_id)
+        except ValueError as exc:
+            print(f"❌ {exc}")
+            sys.exit(1)
 
-    try:
-        svc = manifest.remove_service(service)
-    except KeyError:
+    manifest = _manifest()
+    vault = _vault()
+
+    if service not in manifest:
         print(f"❌ Unknown service: '{service}'")
         sys.exit(1)
 
-    manifest.save()
-    _clear_manifest_mac_if_v2(_vault())
+    if vault.is_v2_initialized():
+        vmk = _acquire_verified_v2_vmk(
+            vault,
+            manifest,
+            reason=f"Remove service '{service}' from manifest",
+            use_password=use_password,
+            slot_id=slot_id,
+        )
+        try:
+            svc = manifest.remove_service(service)
+            manifest.save()
+            vault.sign_manifest_bytes(manifest.canonical_bytes(), vmk)
+        finally:
+            zero_bytes(vmk)
+    else:
+        svc = manifest.remove_service(service)
+        manifest.save()
     print(f"✅ Service '{service}' removed from manifest")
 
     # Offer to delete vault file
@@ -1137,6 +1257,35 @@ def cmd_remove(args: argparse.Namespace) -> None:
     # Note: linked key files are never deleted
     if svc.key_path:
         print(f"   ℹ️  SSH key file NOT deleted: {svc.key_path}")
+
+
+def cmd_resign_manifest(args: argparse.Namespace) -> None:
+    """Verify Master Password and re-sign manifest.yaml with HMAC-SHA256."""
+    del args
+    vault = _vault()
+    if not vault.is_v2_initialized():
+        print("❌ Vault v2 is not initialized.")
+        sys.exit(1)
+
+    manifest = _manifest()
+    print(f"🔎 Manifest services ({len(manifest)}): {', '.join(s.name for s in manifest.list_services()) or '(none)'}")
+    master_pw = getpass.getpass("🔐 Vault v2 Master Password to sign manifest.yaml: ")
+    if not master_pw:
+        print("❌ Empty Master Password. Aborting.")
+        sys.exit(1)
+
+    try:
+        vmk = vault.unlock_vmk_with_password(master_pw)
+    except ValueError:
+        print("❌ Wrong Master Password.")
+        sys.exit(1)
+
+    try:
+        mac = vault.sign_manifest_bytes(manifest.canonical_bytes(), vmk)
+    finally:
+        zero_bytes(vmk)
+
+    print(f"✅ Signed manifest.yaml (manifest_mac={mac[:16]}...)")
 
 
 # ---------------------------------------------------------------------------
@@ -1263,6 +1412,26 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Restrict run_with_credential to an allowlisted executable (repeatable)",
     )
+    p_add.add_argument(
+        "--allow-shell",
+        action="store_true",
+        help="Opt into unrestricted shell=True execution for run_with_credential (weakens isolation)",
+    )
+    p_add.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite an existing service entry in manifest.yaml",
+    )
+    p_add.add_argument(
+        "--password",
+        action="store_true",
+        help="Use Master Password instead of tap slot to sign manifest on Vault v2",
+    )
+    p_add.add_argument(
+        "--slot",
+        default=None,
+        help="Explicit tap slot ID to use when signing manifest on Vault v2",
+    )
 
     # import
     p_import = subparsers.add_parser("import", help="Import a secret into the vault")
@@ -1295,10 +1464,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--ssh-host", help="SSH host alias")
     p_gen.add_argument("--description", help="Human-readable description")
     p_gen.add_argument("--ttl", help="Default TTL (e.g. 4h)")
+    p_gen.add_argument(
+        "--password",
+        action="store_true",
+        help="Use Master Password instead of tap slot to sign manifest on Vault v2",
+    )
+    p_gen.add_argument(
+        "--slot",
+        default=None,
+        help="Explicit tap slot ID to use when signing manifest on Vault v2",
+    )
 
     # remove
     p_remove = subparsers.add_parser("remove", help="Remove a service from the manifest")
     p_remove.add_argument("service", help="Service name")
+    p_remove.add_argument(
+        "--password",
+        action="store_true",
+        help="Use Master Password instead of tap slot to sign manifest on Vault v2",
+    )
+    p_remove.add_argument(
+        "--slot",
+        default=None,
+        help="Explicit tap slot ID to use when signing manifest on Vault v2",
+    )
+
+    # resign-manifest
+    subparsers.add_parser(
+        "resign-manifest",
+        help="Re-sign manifest.yaml with Master Password after manual editing",
+    )
 
     return parser
 
@@ -1325,6 +1520,7 @@ def main() -> None:
         "encrypt": cmd_encrypt,
         "generate": cmd_generate,
         "remove": cmd_remove,
+        "resign-manifest": cmd_resign_manifest,
     }
 
     cmd_fn = commands.get(args.command)

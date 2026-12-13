@@ -1,9 +1,16 @@
-"""Multi-slot key wrapping and Vault v2 metadata models (`vault.meta.json`).
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/cblabs-org/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/slots.py
 
-Implements Slot 1 (`Argon2id` -> `AES-256-GCM`) Master Password key wrapping,
-split-key (`Share_session XOR Share_tap` -> `HKDF-SHA256` -> `AES-256-GCM`)
-hardware/biometric slot wrapping, one-way RAM session share derivation, and
-authenticated VMK check blobs with ephemeral `bytearray` zeroing.
+Multi-slot Vault Master Key (VMK) wrapping and ``vault.meta.json`` metadata models.
+Supports bounded ``Argon2id`` Master Password slots, split-key tap slots
+(``Share_session XOR Share_tap``), one-way RAM session share derivation, and VMK checks.
+
+Exported API Summary:
+  - Argon2KdfParams, KeySlot, VaultMetadata: Vault v2 metadata schemas and slot structures.
+  - create_password_slot, unwrap_password_slot, create_split_slot, unwrap_split_slot: VMK wrap/unwrap helpers.
+  - derive_ram_session_share, make_vmk_check, verify_vmk_check, validate_slot_id: Session/integrity helpers.
 """
 
 from __future__ import annotations
@@ -38,6 +45,9 @@ SESSION_MODES: frozenset[str] = frozenset(
 DEFAULT_ARGON2_MEMORY_KIB = 65536
 DEFAULT_ARGON2_ITERATIONS = 3
 DEFAULT_ARGON2_LANES = 4
+MAX_ARGON2_MEMORY_KIB = 1_048_576  # 1 GiB
+MAX_ARGON2_ITERATIONS = 64
+MAX_ARGON2_LANES = 16
 ARGON2_SALT_BYTES = 16
 
 GCM_NONCE_BYTES = 12
@@ -93,12 +103,18 @@ class Argon2KdfParams:
             raise ValueError(
                 f"salt_b64 must decode to {ARGON2_SALT_BYTES} bytes (got {len(salt)})"
             )
-        if not _is_int(self.memory_kib) or self.memory_kib < 8:
-            raise ValueError("memory_kib must be an integer >= 8")
-        if not _is_int(self.iterations) or self.iterations < 1:
-            raise ValueError("iterations must be an integer >= 1")
-        if not _is_int(self.lanes) or self.lanes < 1:
-            raise ValueError("lanes must be an integer >= 1")
+        if not _is_int(self.memory_kib) or self.memory_kib < 8 or self.memory_kib > MAX_ARGON2_MEMORY_KIB:
+            raise ValueError(
+                f"memory_kib must be an integer between 8 and {MAX_ARGON2_MEMORY_KIB}"
+            )
+        if not _is_int(self.iterations) or self.iterations < 1 or self.iterations > MAX_ARGON2_ITERATIONS:
+            raise ValueError(
+                f"iterations must be an integer between 1 and {MAX_ARGON2_ITERATIONS}"
+            )
+        if not _is_int(self.lanes) or self.lanes < 1 or self.lanes > MAX_ARGON2_LANES:
+            raise ValueError(
+                f"lanes must be an integer between 1 and {MAX_ARGON2_LANES}"
+            )
         if self.memory_kib < 8 * self.lanes:
             raise ValueError("memory_kib must be >= 8 * lanes for Argon2id")
 

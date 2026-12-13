@@ -21,6 +21,11 @@ from types import ModuleType
 
 import pytest
 
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="macOS helper build/exec tests require POSIX executable scripts and permissions",
+)
+
 from key_manager import macos_helper
 from key_manager.macos_helper import (
     HELPER_BINARY_NAME,

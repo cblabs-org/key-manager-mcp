@@ -140,11 +140,13 @@ class TestVaultHardening:
         os.chmod(km_dir, 0o755)
         v = Vault(vault_dir=km_dir / "vault")
 
-        assert stat.S_IMODE(v.vault_dir.stat().st_mode) == 0o700
-        assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
+        if os.name != "nt":
+            assert stat.S_IMODE(v.vault_dir.stat().st_mode) == 0o700
+            assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
 
         enc_path = v.store("svc", b"secret", "pass")
-        assert stat.S_IMODE(enc_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(enc_path.stat().st_mode) == 0o600
 
     def test_atomic_store_preserves_existing_on_failure(
         self, vault: Vault, monkeypatch: pytest.MonkeyPatch
@@ -227,7 +229,8 @@ class TestVaultV2Envelope:
         meta = v.init_v2("master-pass-123")
         assert v.is_v2_initialized()
         assert v.vault_version_state() == "v2"
-        assert stat.S_IMODE(v.meta_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(v.meta_path.stat().st_mode) == 0o600
         assert meta.schema_version == 2
         assert len(meta.password_slots()) == 1
         assert meta.password_slots()[0].slot_id == "master-password"
@@ -252,7 +255,8 @@ class TestVaultV2Envelope:
                 "api-token", b"sk-live-secret-999", vmk, vault_id=meta.vault_id
             )
             assert enc_path.read_bytes().startswith(V2_MAGIC)
-            assert stat.S_IMODE(enc_path.stat().st_mode) == 0o600
+            if os.name != "nt":
+                assert stat.S_IMODE(enc_path.stat().st_mode) == 0o600
             assert v2_vault.detect_version("api-token") == "v2"
 
             loaded_buf = v2_vault.load_with_vmk("api-token", vmk)
@@ -422,8 +426,8 @@ class TestVaultV2Envelope:
 
         vmk = v2_vault.unlock_vmk_with_password("master-pw")
         try:
-            # Before signing, manifest_mac is None -> verify returns True
-            assert v2_vault.verify_manifest_bytes(canonical, vmk) is True
+            # Fail closed: before signing, manifest_mac is None -> verify returns False
+            assert v2_vault.verify_manifest_bytes(canonical, vmk) is False
 
             mac = v2_vault.sign_manifest_bytes(canonical, vmk)
             assert len(mac) == 64

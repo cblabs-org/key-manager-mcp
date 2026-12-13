@@ -1,11 +1,15 @@
-"""UI asset resolution for Key Manager MCP Apps.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/cblabs-org/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/ui_assets.py
 
-Loads self-contained single-file HTML bundles for ``ui://`` resources with
-the following precedence:
+UI asset resolution for Key Manager MCP Apps, loading single-file HTML bundles
+from ``KEY_MANAGER_UI_DIR`` or packaged ``key_manager/ui_dist/`` with a
+zero-network diagnostic fallback when bundles are absent.
 
-1. ``KEY_MANAGER_UI_DIR/<filename>`` when ``KEY_MANAGER_UI_DIR`` is set.
-2. Packaged ``key_manager/ui_dist/<filename>`` via ``importlib.resources``.
-3. A zero-network diagnostic fallback HTML document when bundles are absent.
+Exported API Summary:
+  - VAULT_UI_URI, UNLOCK_CARD_UI_URI, UI_ASSET_FILENAMES: Canonical ``ui://`` URIs and asset names.
+  - load_ui_html, list_ui_assets: Safe asset loader and diagnostics helpers.
 """
 
 from __future__ import annotations

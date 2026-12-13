@@ -125,7 +125,8 @@ def test_plugin_mcp_config_and_launcher():
         assert script_path.is_relative_to(PLUGIN_DIR.resolve())
         assert script_path.is_file(), f"Missing plugin script: {script_path}"
         assert os.access(script_path, os.X_OK), f"Plugin script not executable: {script_path}"
-        assert stat.S_IMODE(script_path.stat().st_mode) & stat.S_IXUSR
+        if os.name != "nt":
+            assert stat.S_IMODE(script_path.stat().st_mode) & stat.S_IXUSR
 
 
 def test_plugin_rules_agents_md_contract():
@@ -180,7 +181,30 @@ def test_validate_plugin_bundle_passes_on_repo_plugin():
     assert any("plugin.json OK" in n for n in notes)
     assert any("mcp_config.json OK" in n for n in notes)
     assert any("rules/AGENTS.md OK" in n for n in notes)
+    assert any("hooks.json OK" in n for n in notes)
     assert any("SKILL.md OK" in n for n in notes)
+
+
+def test_validate_plugin_bundle_rejects_broken_hooks_json(tmp_path: Path):
+    bundle = _copy_plugin_to(tmp_path)
+    hooks_path = bundle / "hooks.json"
+    hooks_path.write_text(
+        json.dumps(
+            {
+                "bad-gate": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "run_command",
+                            "hooks": [{"command": "python3 ./scripts/missing_hook.py"}],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="missing script"):
+        install_plugin.validate_plugin_bundle(bundle, run_agy=False)
 
 
 def test_validate_plugin_bundle_rejects_unknown_plugin_field(tmp_path: Path):
@@ -272,7 +296,7 @@ def test_install_plugin_link_symlink_lifecycle(tmp_path: Path):
     other_dir = tmp_path / "stale_target"
     other_dir.mkdir()
     target.unlink()
-    target.symlink_to(other_dir)
+    target.symlink_to(other_dir, target_is_directory=True)
     assert target.resolve() == other_dir.resolve()
 
     dry_update_msg = install_plugin.install_plugin_link(source, target, dry_run=True)
@@ -426,9 +450,10 @@ def test_migrate_mcp_config_removes_key_manager_preserves_siblings_and_mode(tmp_
     assert backup_path.is_file()
     assert backup_path.name.startswith("mcp_config.json.bak.")
     assert backup_path.read_bytes() == original_bytes
-    assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
 
-    assert stat.S_IMODE(mcp_cfg.stat().st_mode) == 0o600
+        assert stat.S_IMODE(mcp_cfg.stat().st_mode) == 0o600
     updated = json.loads(mcp_cfg.read_text(encoding="utf-8"))
     assert updated["customSetting"] == "preserve-me"
     assert "key-manager" not in updated["mcpServers"]
@@ -500,6 +525,10 @@ def test_main_dry_run_and_isolated_install(
     mcp_cfg.write_bytes(orig_payload)
     mcp_cfg.chmod(0o600)
 
+    expected_bin_link = bin_dir / (
+        "key-manager.exe" if sys.platform == "win32" else "key-manager"
+    )
+
     rc_dry = install_plugin.main(
         [
             "--dry-run",
@@ -518,7 +547,7 @@ def test_main_dry_run_and_isolated_install(
     out_dry = capsys.readouterr().out
     assert "Dry-run complete" in out_dry
     assert not os.path.lexists(target_dir)
-    assert not os.path.lexists(bin_dir / "key-manager")
+    assert not os.path.lexists(expected_bin_link)
     assert mcp_cfg.read_bytes() == orig_payload
     assert list(mcp_cfg.parent.glob("mcp_config.json.bak.*")) == []
 
@@ -539,8 +568,8 @@ def test_main_dry_run_and_isolated_install(
     out_live = capsys.readouterr().out
     assert "Installation complete." in out_live
     assert target_dir.is_symlink() and target_dir.resolve() == fake_bundle.resolve()
-    assert (bin_dir / "key-manager").is_symlink()
-    assert (bin_dir / "key-manager").resolve() == fake_cli.resolve()
+    assert expected_bin_link.is_symlink()
+    assert expected_bin_link.resolve() == fake_cli.resolve()
     migrated = json.loads(mcp_cfg.read_text(encoding="utf-8"))
     assert "key-manager" not in migrated["mcpServers"]
     assert "postgres" in migrated["mcpServers"]
@@ -563,14 +592,15 @@ def _load_launch_vault() -> ModuleType:
 
 
 def test_plugin_version_and_v2_rules_and_launcher_executable():
-    """Verify plugin.json v0.2.0, launch_vault.py executable bit, and v2 rules contract."""
+    """Verify plugin.json v1.0.0, launch_vault.py executable bit, and v2 rules contract."""
     data = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
-    assert data["version"] == "0.2.0"
+    assert data["version"] == "1.0.0"
 
     launcher = PLUGIN_DIR / "scripts" / "launch_vault.py"
     assert launcher.is_file()
     assert os.access(launcher, os.X_OK)
-    assert stat.S_IMODE(launcher.stat().st_mode) & stat.S_IXUSR
+    if os.name != "nt":
+        assert stat.S_IMODE(launcher.stat().st_mode) & stat.S_IXUSR
 
     sh_launcher = PLUGIN_DIR / "scripts" / "launch-vault.sh"
     assert sh_launcher.is_file()
@@ -622,7 +652,7 @@ def test_launch_vault_resolves_posix_and_windows_venv_paths(tmp_path: Path):
     )
     assert cmd_win == [str(win_py), "-m", "key_manager.server"]
 
-    # Sibling .venv via PLUGIN_ROOT
+    # Sibling .venv via PLUGIN_ROOT requires valid key-manager-mcp pyproject.toml
     sibling_repo = tmp_path / "sibling_repo"
     sibling_plugin = sibling_repo / "plugin"
     sibling_plugin.mkdir(parents=True)
@@ -630,6 +660,23 @@ def test_launch_vault_resolves_posix_and_windows_venv_paths(tmp_path: Path):
     sibling_py.parent.mkdir(parents=True)
     sibling_py.write_text("", encoding="utf-8")
 
+    # Without matching pyproject.toml, Step 2 refuses to trust sibling .venv
+    fallback_py = tmp_path / "fallback_km_python"
+    fallback_py.write_text("", encoding="utf-8")
+    cmd_untrusted = lv.resolve_launch_command(
+        env={"PLUGIN_ROOT": str(sibling_plugin)},
+        script_path=tmp_path / "other" / "launch_vault.py",
+        home_dir=tmp_path / "empty_home",
+        platform_name="linux",
+        check_python=lambda p: p in (sibling_py, fallback_py),
+        which=lambda _name: None,
+        current_python=fallback_py,
+    )
+    assert cmd_untrusted == [str(fallback_py), "-m", "key_manager.server"]
+
+    (sibling_repo / "pyproject.toml").write_text(
+        '[project]\nname = "key-manager-mcp"\n', encoding="utf-8"
+    )
     cmd_sibling = lv.resolve_launch_command(
         env={"PLUGIN_ROOT": str(sibling_plugin)},
         script_path=tmp_path / "other" / "launch_vault.py",
@@ -640,6 +687,115 @@ def test_launch_vault_resolves_posix_and_windows_venv_paths(tmp_path: Path):
         current_python=tmp_path / "no_km_python",
     )
     assert cmd_sibling == [str(sibling_py), "-m", "key_manager.server"]
+
+
+def test_pre_tool_gate_protects_vault_cli_and_run_with_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify plugin/scripts/pre_tool_gate.py strict protojson output and blocks."""
+    gate_path = PLUGIN_DIR / "scripts" / "pre_tool_gate.py"
+    assert gate_path.is_file()
+    spec = importlib.util.spec_from_file_location("km_pre_tool_gate", gate_path)
+    assert spec and spec.loader
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+
+    monkeypatch.setattr(gate.Path, "home", staticmethod(lambda: tmp_path))
+    km_dir = tmp_path / ".key-manager"
+    (km_dir / "vault").mkdir(parents=True)
+
+    # Normal read & non-exfil command return strictly `{"decision": "allow"}`
+    assert gate.evaluate_hook_payload(
+        {"toolCall": {"name": "read_file", "args": {"Path": str(tmp_path / "README.md")}}}
+    ) == {"decision": "allow"}
+    assert gate.evaluate_hook_payload(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "key-manager status"}}}
+    ) == {"decision": "allow"}
+    assert gate.evaluate_hook_payload(
+        {
+            "toolCall": {
+                "name": "call_mcp_tool",
+                "args": {
+                    "ToolName": "run_with_credential",
+                    "Arguments": {"service": "gh", "command": "gh issue list"},
+                },
+            }
+        }
+    ) == {"decision": "allow"}
+
+    # Subprocess CLI contract check (stdout is strictly valid JSON with "decision")
+    proc_allow = subprocess.run(
+        [sys.executable, "./scripts/pre_tool_gate.py"],
+        cwd=PLUGIN_DIR,
+        input=json.dumps(
+            {"toolCall": {"name": "read_file", "args": {"Path": str(tmp_path / "README.md")}}}
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_allow.returncode == 0
+    assert json.loads(proc_allow.stdout) == {"decision": "allow"}
+
+    proc_deny = subprocess.run(
+        [sys.executable, "./scripts/pre_tool_gate.py"],
+        cwd=PLUGIN_DIR,
+        input=json.dumps(
+            {"toolCall": {"name": "read_file", "args": {"Path": "~/.key-manager/ipc.token"}}}
+        ),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_deny.returncode == 0
+    deny_json = json.loads(proc_deny.stdout)
+    assert deny_json["decision"] == "deny"
+    assert set(deny_json.keys()) == {"decision", "reason"}
+
+    # Protected files & manifest write are denied
+    for blocked_read in (
+        str(km_dir / "vault" / "stripe.enc"),
+        str(km_dir / "vault" / "vault.meta.json"),
+        "~/.key-manager/ipc.token",
+        "~/.key-manager/ipc.json",
+        "~/.key-manager/ssh-agent.sock",
+    ):
+        res = gate.evaluate_hook_payload(
+            {"toolCall": {"name": "read_file", "args": {"Path": blocked_read}}}
+        )
+        assert res["decision"] == "deny"
+
+    manifest_write = gate.evaluate_hook_payload(
+        {"toolCall": {"name": "write_file", "args": {"Path": str(km_dir / "manifest.yaml")}}}
+    )
+    assert manifest_write["decision"] == "deny"
+
+    # Interactive CLI & shell path reads are denied
+    for bad_cmd in (
+        "cat ~/.key-manager/ipc.token",
+        "key-manager unlock stripe 4h",
+        "python3 -m key_manager init",
+        "key-manager add stripe",
+    ):
+        res = gate.evaluate_hook_payload(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}}
+        )
+        assert res["decision"] == "deny"
+
+    # Exfil via run_with_credential is denied
+    for exfil_cmd in ("env", "printenv", "echo $STRIPE_KEY", "set"):
+        res = gate.evaluate_hook_payload(
+            {
+                "toolCall": {
+                    "name": "call_mcp_tool",
+                    "args": {
+                        "ToolName": "run_with_credential",
+                        "Arguments": {"service": "stripe", "command": exfil_cmd},
+                    },
+                }
+            }
+        )
+        assert res["decision"] == "deny"
 
 
 def test_resolve_venv_cli_and_ensure_macos_helper_behaviors(tmp_path: Path):

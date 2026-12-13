@@ -21,3 +21,7 @@ native/macos/build/
 native/macos/km-darwin-auth
 *.dSYM/
 .swiftpm/
+
+# Local agent/plugin workspaces and private skill submodules
+.agents/plugins/principal-architect-workspace/
+.agents/skills/house-style-docs/

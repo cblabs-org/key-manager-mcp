@@ -1,4 +1,14 @@
-"""Allow running key-manager MCP server as: python -m key_manager.server"""
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/cblabs-org/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/__main__.py
+
+Module execution entrypoint allowing ``python -m key_manager`` / ``key_manager.server``
+startup with logging configuration, lifecycle startup, and shutdown cleanup.
+
+Exported API Summary:
+  - Script entrypoint initializing ``_startup``, registering ``_shutdown``, and calling ``mcp.run()``.
+"""
 from key_manager.server import _startup, _shutdown, mcp
 
 import atexit

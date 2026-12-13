@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/cblabs-org/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/unlock-card/state.ts
+ * Description: Pure state machine, tap-eligibility resolver, and form validators
+ *              for the inline Unlock Card MCP App.
+ * Exported API: parseToolResultToState, resolveTapEligibility, validateUnlockCredentialsForm, validateImportAndUnlockForm, validateUnknownRegisterForm
+ */
+
 import {
   extractToolPayload,
   type ToolResultLike,
@@ -7,6 +17,7 @@ import {
   formatTapWaitingLabel,
   getEnrolledAvailableTapSlots,
   isValidServiceName,
+  parseAllowedCommandsInput,
   RequestUnlockPayloadSchema,
   resolvePrimaryTapSlot,
   type AddServiceInput,
@@ -53,6 +64,10 @@ export interface UnknownServiceDraft {
   sshHost: string;
   unlockCommand: string;
   unlockImmediately: boolean;
+  allowedCommandsRaw?: string;
+  allowShell?: boolean;
+  lockOnSleep?: boolean;
+  confirmEachUse?: boolean;
 }
 
 export type UnlockCardState =
@@ -164,7 +179,7 @@ export function resolveEffectiveTtl(
   if (!candidate || !isValidTtlInput(candidate)) {
     return {
       valid: false,
-      error: "Enter a positive TTL duration such as 30m, 2h30m, or 90s.",
+      error: "Enter a positive TTL up to 7d (such as 30m, 2h30m, or 90s).",
     };
   }
   return { valid: true, ttl: candidate };
@@ -350,6 +365,10 @@ export function createStateFromPayload(
           sshHost: "",
           unlockCommand: "",
           unlockImmediately: true,
+          allowedCommandsRaw: "",
+          allowShell: false,
+          lockOnSleep: false,
+          confirmEachUse: false,
         },
         inlineError: null,
         busy: false,
@@ -806,9 +825,9 @@ export function validateUnknownRegisterForm(
       "Base URL must be an http:// or https:// URL without embedded credentials.";
   }
 
+  const hasPassword = secrets.vaultPassword.length > 0;
   if (draft.type === "secret") {
     const hasSecret = secrets.secretValue.length > 0;
-    const hasPassword = secrets.vaultPassword.length > 0;
 
     if (isV2 && authMode === "tap") {
       if (draft.unlockImmediately && !hasSecret) {
@@ -816,19 +835,12 @@ export function validateUnknownRegisterForm(
           "Secret value is required when Unlock immediately is checked.";
       }
     } else if (isV2 && authMode === "password") {
-      if (draft.unlockImmediately && (!hasSecret || !hasPassword)) {
-        if (!hasSecret) {
-          fieldErrors.secretValue =
-            "Secret value is required when Unlock immediately is checked.";
-        }
-        if (!hasPassword) {
-          fieldErrors.vaultPassword = "Master password is required.";
-        }
-      } else if (hasSecret && !hasPassword) {
-        fieldErrors.vaultPassword = "Master password is required.";
-      } else if (hasPassword && !hasSecret) {
+      if (draft.unlockImmediately && !hasSecret) {
         fieldErrors.secretValue =
-          "Secret value is required when providing a master password.";
+          "Secret value is required when Unlock immediately is checked.";
+      }
+      if (!hasPassword) {
+        fieldErrors.vaultPassword = "Master password is required.";
       }
     } else {
       if (draft.unlockImmediately && (!hasSecret || !hasPassword)) {
@@ -848,6 +860,8 @@ export function validateUnknownRegisterForm(
           "Secret value is required when providing a vault password.";
       }
     }
+  } else if (isV2 && authMode === "password" && !hasPassword) {
+    fieldErrors.vaultPassword = "Master password is required.";
   }
 
   const keys = Object.keys(fieldErrors);
@@ -877,23 +891,43 @@ export function validateUnknownRegisterForm(
     if (secrets.secretValue.length > 0) {
       payload.secret_value = secrets.secretValue;
       payload.unlock_immediately = draft.unlockImmediately;
-      if (isV2 && authMode === "tap") {
-        payload.auth_method = "tap";
-        if (slotId) {
-          payload.slot_id = slotId;
-        }
-      } else if (isV2 && authMode === "password") {
-        payload.vault_password = secrets.vaultPassword;
-        payload.auth_method = "password";
-      } else {
-        payload.vault_password = secrets.vaultPassword;
-      }
+    } else if (!isV2) {
+      // Legacy v1 metadata-only registration omits vault_password/unlock_immediately
+    }
+    const parsedCommands = draft.allowedCommandsRaw
+      ? parseAllowedCommandsInput(draft.allowedCommandsRaw)
+      : [];
+    if (parsedCommands.length > 0) {
+      payload.allowed_commands = parsedCommands;
+    } else if (draft.allowShell) {
+      payload.allow_shell = true;
     }
   } else if (draft.type === "ssh") {
     payload.key_path = draft.keyPath.trim();
     payload.ssh_host = draft.sshHost.trim();
   } else if (draft.type === "oauth") {
     payload.unlock_command = draft.unlockCommand.trim();
+  }
+
+  if (isV2) {
+    if (authMode === "tap") {
+      payload.auth_method = "tap";
+      if (slotId) {
+        payload.slot_id = slotId;
+      }
+    } else {
+      payload.vault_password = secrets.vaultPassword;
+      payload.auth_method = "password";
+    }
+  } else if (draft.type === "secret" && secrets.secretValue.length > 0) {
+    payload.vault_password = secrets.vaultPassword;
+  }
+
+  if (draft.lockOnSleep !== undefined) {
+    payload.lock_on_sleep = draft.lockOnSleep;
+  }
+  if (draft.confirmEachUse !== undefined) {
+    payload.confirm_each_use = draft.confirmEachUse;
   }
 
   return { ok: true, payload };

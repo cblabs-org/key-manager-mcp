@@ -353,15 +353,19 @@ class TestManifestHardening:
         manifest.add_service(ServiceConfig(name="svc", type=ServiceType.SECRET))
         manifest.save()
 
-        assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
-        assert stat.S_IMODE(manifest_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
+            assert stat.S_IMODE(manifest_path.stat().st_mode) == 0o600
+        assert manifest_path.is_file()
 
         nested_path = tmp_path / "fresh-sub" / "manifest.yaml"
         nested = Manifest(path=nested_path)
         nested.add_service(ServiceConfig(name="svc", type=ServiceType.SECRET))
         nested.save()
-        assert stat.S_IMODE(nested_path.parent.stat().st_mode) == 0o700
-        assert stat.S_IMODE(nested_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(nested_path.parent.stat().st_mode) == 0o700
+            assert stat.S_IMODE(nested_path.stat().st_mode) == 0o600
+        assert nested_path.is_file()
 
     def test_atomic_save_preserves_existing_on_failure(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -419,7 +423,8 @@ class TestVaultV2PolicyAndCanonicalManifest:
     def test_service_config_v2_defaults_and_allow_shell_rules(self):
         default_svc = ServiceConfig(name="plain", type=ServiceType.SECRET)
         assert default_svc.allowed_commands == []
-        assert default_svc.allow_shell is True
+        assert default_svc.allow_shell is False
+        assert default_svc.execution_mode == "direct_exec"
         assert default_svc.lock_on_sleep is False
         assert default_svc.confirm_each_use is False
         assert default_svc.ssh_managed_in_vault is False
@@ -433,17 +438,18 @@ class TestVaultV2PolicyAndCanonicalManifest:
         )
         assert restricted.allowed_commands == ["curl", "/usr/bin/jq"]
         assert restricted.allow_shell is False
-        # Default allow_shell=False for non-empty allowed_commands omits redundant key
+        assert restricted.execution_mode == "allowlisted"
         assert restricted.to_dict()["allowed_commands"] == ["curl", "/usr/bin/jq"]
         assert "allow_shell" not in restricted.to_dict()
 
-        no_shell_empty = ServiceConfig(
-            name="noshell",
+        shell_opt_in = ServiceConfig(
+            name="yesshell",
             type=ServiceType.SECRET,
-            allow_shell=False,
+            allow_shell=True,
         )
-        assert no_shell_empty.allow_shell is False
-        assert no_shell_empty.to_dict()["allow_shell"] is False
+        assert shell_opt_in.allow_shell is True
+        assert shell_opt_in.execution_mode == "unrestricted_shell"
+        assert shell_opt_in.to_dict()["allow_shell"] is True
 
         with pytest.raises(ValueError, match="allow_shell cannot be True"):
             ServiceConfig(
@@ -451,6 +457,32 @@ class TestVaultV2PolicyAndCanonicalManifest:
                 type=ServiceType.SECRET,
                 allowed_commands=["curl"],
                 allow_shell=True,
+            )
+
+    @pytest.mark.parametrize(
+        "bad_env",
+        [
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "PATH",
+            "PYTHONPATH",
+            "NODE_OPTIONS",
+            "BASH_ENV",
+            "ENV",
+            "GIT_SSH_COMMAND",
+            "SSH_AUTH_SOCK",
+            "KEY_MANAGER_IPC_TOKEN",
+            "1INVALID",
+            "BAD-NAME",
+        ],
+    )
+    def test_dangerous_or_invalid_env_var_rejected(self, bad_env: str):
+        with pytest.raises(ValueError, match="env_var"):
+            ServiceConfig(
+                name="bad-env-svc",
+                type=ServiceType.SECRET,
+                env_var=bad_env,
             )
 
     @pytest.mark.parametrize(

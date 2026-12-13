@@ -1,13 +1,26 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/cblabs-org/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/shared/ttl.ts
+ * Description: Duration parsing (bounded to 7 days), countdown formatting, and
+ *              TTL urgency classification shared across UI views.
+ * Exported API: TTL_PRESETS, MAX_TTL_SECONDS, parseDurationSeconds, isValidTtlInput, computeRemainingSeconds, formatCountdown, getTtlUrgency, computeProgressRatio
+ */
+
 export type TtlUrgency = "ok" | "warning" | "danger" | "expired";
 
 export const TTL_PRESETS = ["30m", "1h", "4h", "8h"] as const;
+
+export const MAX_TTL_SECONDS = 7 * 24 * 3600; // 7 days
 
 const DURATION_RE = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/;
 
 /**
  * Parse a human-readable duration string matching backend `parse_duration`
- * (`"4h"`, `"30m"`, `"2h30m"`, `"90s"`, or positive integer seconds).
- * Returns seconds (> 0) or `null` when invalid.
+ * (`"4h"`, `"30m"`, `"2h30m"`, `"90s"`, or positive integer seconds) bounded by
+ * `MAX_TTL_SECONDS` (7 days).
+ * Returns seconds (> 0) or `null` when invalid or above 7d.
  */
 export function parseDurationSeconds(ttl: string): number | null {
   if (typeof ttl !== "string") {
@@ -20,7 +33,11 @@ export function parseDurationSeconds(ttl: string): number | null {
 
   if (/^\d+$/.test(s)) {
     const seconds = Number(s);
-    return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+    return Number.isSafeInteger(seconds) &&
+      seconds > 0 &&
+      seconds <= MAX_TTL_SECONDS
+      ? seconds
+      : null;
   }
 
   const match = DURATION_RE.exec(s);
@@ -33,7 +50,9 @@ export function parseDurationSeconds(ttl: string): number | null {
   const secs = Number(match[3] ?? 0);
   const total = hours * 3600 + minutes * 60 + secs;
 
-  return Number.isSafeInteger(total) && total > 0 ? total : null;
+  return Number.isSafeInteger(total) && total > 0 && total <= MAX_TTL_SECONDS
+    ? total
+    : null;
 }
 
 /** Return true if `ttl` matches backend `parse_duration` positive duration rules. */

@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/cblabs-org/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/unlock-card/controls.ts
+ * Description: Accessible form, password, TTL, slot-selector, and policy badge
+ *              primitives for the inline Unlock Card MCP App.
+ * Exported API: createTextField, createPasswordField, createTtlField, createSlotSelectField, createServiceHeader, createMetadataList, createPolicyBadges, createStatusFeedback
+ */
+
 import { copyToClipboard, el } from "../shared/dom";
 import { TTL_PRESETS } from "../shared/ttl";
 import type {
@@ -560,6 +570,55 @@ export function createMetadataList(entry: ServiceSummary): HTMLElement | null {
       el("dd", null, el("code", { className: "uc-code" }, val)),
     ]),
   );
+}
+
+/** Render non-secret execution and security policy badges on locked unlock cards. */
+export function createPolicyBadges(entry: ServiceSummary): HTMLElement | null {
+  const pills: HTMLElement[] = [];
+
+  if (entry.lock_on_sleep) {
+    pills.push(el("span", { className: "badge" }, "Lock on sleep"));
+  }
+  if (entry.confirm_each_use) {
+    pills.push(el("span", { className: "badge badge-info" }, "Confirm each use"));
+  }
+  if (entry.allowed_commands && entry.allowed_commands.length > 0) {
+    const joined = entry.allowed_commands.join(", ");
+    const preview =
+      joined.length > 36 ? `${joined.slice(0, 33)}...` : joined;
+    pills.push(
+      el(
+        "span",
+        { className: "badge km-mono", title: `Allowed commands: ${joined}` },
+        `Allowed: ${preview}`,
+      ),
+    );
+  } else if (entry.type === "secret" && entry.env_var) {
+    pills.push(
+      entry.allow_shell === true
+        ? el(
+            "span",
+            {
+              className: "badge badge-warning",
+              title: "Runs via host shell (shell=True).",
+            },
+            "Unrestricted shell",
+          )
+        : el(
+            "span",
+            {
+              className: "badge badge-info",
+              title: "Direct execution with shell=False.",
+            },
+            "Direct exec (no shell)",
+          ),
+    );
+  }
+
+  if (pills.length === 0) {
+    return null;
+  }
+  return el("div", { className: "uc-badges" }, ...pills);
 }
 
 export interface StatusFeedbackController {

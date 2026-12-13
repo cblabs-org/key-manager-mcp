@@ -79,23 +79,24 @@ class TestPlatformSec:
     def test_disable_core_dumps_posix_and_mocked_windows(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Mock resource.setrlimit so we don't permanently alter pytest's own process limits if restricted
-        import resource
+        if os.name != "nt":
+            # Mock resource.setrlimit so we don't permanently alter pytest's own process limits if restricted
+            import resource
 
-        calls: list[tuple[int, tuple[int, int]]] = []
+            calls: list[tuple[int, tuple[int, int]]] = []
 
-        def fake_setrlimit(res: int, limits: tuple[int, int]) -> None:
-            calls.append((res, limits))
+            def fake_setrlimit(res: int, limits: tuple[int, int]) -> None:
+                calls.append((res, limits))
 
-        monkeypatch.setattr(resource, "setrlimit", fake_setrlimit)
-        assert disable_core_dumps() is True
-        assert calls == [(resource.RLIMIT_CORE, (0, 0))]
+            monkeypatch.setattr(resource, "setrlimit", fake_setrlimit)
+            assert disable_core_dumps() is True
+            assert calls == [(resource.RLIMIT_CORE, (0, 0))]
 
-        def denied_setrlimit(res: int, limits: tuple[int, int]) -> None:
-            raise OSError("sandbox denied setrlimit")
+            def denied_setrlimit(res: int, limits: tuple[int, int]) -> None:
+                raise OSError("sandbox denied setrlimit")
 
-        monkeypatch.setattr(resource, "setrlimit", denied_setrlimit)
-        assert disable_core_dumps() is False
+            monkeypatch.setattr(resource, "setrlimit", denied_setrlimit)
+            assert disable_core_dumps() is False
 
         with monkeypatch.context() as mp:
             mp.setattr(os, "name", "nt")
@@ -106,26 +107,33 @@ class TestPlatformSec:
     ) -> None:
         sec_dir = secure_mkdir(tmp_path / "secure_dir", 0o700)
         assert sec_dir.is_dir()
-        assert stat.S_IMODE(sec_dir.stat().st_mode) == 0o700
+        if os.name != "nt":
+            assert stat.S_IMODE(sec_dir.stat().st_mode) == 0o700
 
         sec_file = sec_dir / "secret.bin"
         atomic_write_bytes(sec_file, bytearray(b"payload"), 0o600)
         assert sec_file.read_bytes() == b"payload"
-        assert stat.S_IMODE(sec_file.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(sec_file.stat().st_mode) == 0o600
 
-        # Simulate Windows (`os.name == "nt"`) and verify `icacls` invocations
+        # Simulate Windows (`os.name == "nt"`) and verify `icacls` invocations use resolved SID
         icacls_calls: list[list[str]] = []
 
         def fake_run(cmd: list[str], **kwargs):
+            if cmd[:2] == ["whoami", "/user"]:
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout='"DOMAIN\\AliceTest","S-1-5-21-1000-2000-3000-1001"\n',
+                )
             icacls_calls.append(cmd)
-            return SimpleNamespace(returncode=0)
+            return SimpleNamespace(returncode=0, stdout="")
 
         win_dir_target = tmp_path / "win_dir"
         win_file_target = win_dir_target / "token.txt"
 
         with monkeypatch.context() as mp:
             mp.setattr(os, "name", "nt")
-            mp.setenv("USERNAME", "AliceTest")
+            mp.setenv("USERNAME", "SpoofedAdmin")
             mp.setattr(subprocess, "run", fake_run)
 
             win_dir = secure_mkdir(win_dir_target, 0o700)
@@ -139,14 +147,14 @@ class TestPlatformSec:
                 str(win_dir),
                 "/inheritance:r",
                 "/grant:r",
-                "AliceTest:(OI)(CI)F",
+                "*S-1-5-21-1000-2000-3000-1001:(OI)(CI)F",
             ],
             [
                 "icacls",
                 str(win_file),
                 "/inheritance:r",
                 "/grant:r",
-                "AliceTest:F",
+                "*S-1-5-21-1000-2000-3000-1001:F",
             ],
         ]
 
@@ -181,6 +189,19 @@ class TestSlotSchemaAndMetadata:
         assert params.memory_kib == 65536
         assert params.iterations == 3
         assert params.lanes == 4
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"memory_kib": 2_000_000},
+            {"iterations": 128},
+            {"lanes": 32},
+        ],
+    )
+    def test_argon2_kdf_params_rejects_excessive_bounds(self, kwargs: dict[str, int]) -> None:
+        salt_b64 = base64.b64encode(b"\x01" * ARGON2_SALT_BYTES).decode("ascii")
+        with pytest.raises(ValueError):
+            Argon2KdfParams(salt_b64=salt_b64, **kwargs)
 
     @pytest.mark.parametrize(
         "valid_id",

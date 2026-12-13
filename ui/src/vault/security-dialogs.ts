@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/cblabs-org/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/security-dialogs.ts
+ * Description: Modal wizards for Vault v2 initialization, legacy v1 migration,
+ *              slot enrollment/revocation, session mode switching, and password rotation.
+ * Exported API: createVaultSecurityDialogs, VaultSecurityDialogsCallbacks, VaultSecurityDialogsController
+ */
+
 import { clearElement, el } from "../shared/dom";
 import type {
   ChangeMasterPasswordInput,
@@ -157,12 +167,12 @@ function buildSessionModeRadios(
           el(
             "span",
             { className: "vault-radio-card-title" },
-            "OS Keychain + Tap (Recommended)",
+            "OS Keychain + Tap",
           ),
           el(
             "span",
             { className: "km-hint" },
-            "1-tap Touch ID / FIDO2 across restarts with OS keychain protection.",
+            "1-tap Touch ID / FIDO2 / Windows Hello across restarts. Note: on Windows, DPAPI ties the OS session share to your Windows logon session; Workday Password Session adds cryptographic isolation.",
           ),
         ),
       ),
@@ -1513,9 +1523,16 @@ export function createVaultSecurityDialogs(
       clearSetupValidation();
       populateSetupEnrollProviders(security);
       setupSlotLabelInput.value = "";
-      setupSessionRadios.setSelected(
-        security?.session_mode ?? "keychain_plus_tap",
+      const { available } = getPresenceProviders(security);
+      const hasMacOrFido = available.some(
+        (p) => p.slot_type === "macos_touchid" || p.slot_type === "fido2_hmac",
       );
+      const hasWindowsHelloOnly =
+        !hasMacOrFido && available.some((p) => p.slot_type === "windows_hello");
+      const defaultSessionMode: SessionMode =
+        security?.session_mode ??
+        (hasWindowsHelloOnly ? "password_session_plus_tap" : "keychain_plus_tap");
+      setupSessionRadios.setSelected(defaultSessionMode);
 
       const isAlreadyV2 = security?.vault_version === "v2";
 

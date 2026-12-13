@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/cblabs-org/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/shared/types.ts
+ * Description: Shared Zod payload schemas, Vault v2 security types, tap-slot
+ *              formatting helpers, and command-policy validators.
+ * Exported API: ServiceSummarySchema, VaultSecuritySummarySchema, KmApp*PayloadSchema, parseAllowedCommandsInput, findRiskyInterpreterCommands, formatTap*
+ */
+
 import { z } from "zod";
 
 /**
@@ -81,6 +91,7 @@ export const VaultSecuritySummarySchema = z.object({
   session_expires_at: z.string().nullable().default(null),
   auto_lock_on_system_sleep: z.boolean().default(true),
   default_tap_slot_id: z.string().nullable().default(null),
+  manifest_mac_present: optionalFromNull(z.boolean()),
   providers: z.array(ProviderStatusSchema).default([]),
   slots: z.array(KeySlotSummarySchema).default([]),
 });
@@ -142,6 +153,7 @@ export const KmAppStatePayloadSchema = z.object({
     .string()
     .nullish()
     .transform((v) => v ?? ""),
+  manifest_yaml: z.string().optional().default(""),
   unlocked_count: z.number().int().nonnegative(),
   total_count: z.number().int().nonnegative(),
   vault_security: optionalFromNull(VaultSecuritySummarySchema),
@@ -211,6 +223,7 @@ export const KmAppUnlockPayloadSchema = z.discriminatedUnion("ok", [
       retry_after_seconds: z.number().int().nonnegative().optional(),
       cancelled: z.boolean().optional(),
       session_sealed: z.boolean().optional(),
+      manifest_tampered: z.boolean().optional(),
     })
     .passthrough(),
 ]);
@@ -230,27 +243,41 @@ export const KmAppLockPayloadSchema = z.discriminatedUnion("ok", [
 export type KmAppLockPayload = z.infer<typeof KmAppLockPayloadSchema>;
 
 export const KmAppMutatePayloadSchema = z.discriminatedUnion("ok", [
-  z.object({
-    ok: z.literal(true),
-    entry: ServiceSummarySchema,
-  }),
-  z.object({
-    ok: z.literal(false),
-    error: z.string(),
-  }),
+  z
+    .object({
+      ok: z.literal(true),
+      entry: ServiceSummarySchema,
+    })
+    .passthrough(),
+  z
+    .object({
+      ok: z.literal(false),
+      error: z.string(),
+      retry_after_seconds: z.number().int().nonnegative().optional(),
+      cancelled: z.boolean().optional(),
+      manifest_tampered: z.boolean().optional(),
+    })
+    .passthrough(),
 ]);
 export type KmAppMutatePayload = z.infer<typeof KmAppMutatePayloadSchema>;
 
 export const KmAppRemovePayloadSchema = z.discriminatedUnion("ok", [
-  z.object({
-    ok: z.literal(true),
-    service: z.string(),
-    deleted_vault_file: z.boolean(),
-  }),
-  z.object({
-    ok: z.literal(false),
-    error: z.string(),
-  }),
+  z
+    .object({
+      ok: z.literal(true),
+      service: z.string(),
+      deleted_vault_file: z.boolean(),
+    })
+    .passthrough(),
+  z
+    .object({
+      ok: z.literal(false),
+      error: z.string(),
+      retry_after_seconds: z.number().int().nonnegative().optional(),
+      cancelled: z.boolean().optional(),
+      manifest_tampered: z.boolean().optional(),
+    })
+    .passthrough(),
 ]);
 export type KmAppRemovePayload = z.infer<typeof KmAppRemovePayloadSchema>;
 
@@ -422,6 +449,13 @@ export interface AddServiceInput {
   lock_on_sleep?: boolean;
   confirm_each_use?: boolean;
   ssh_managed_in_vault?: boolean;
+  overwrite?: boolean;
+}
+
+export interface RemoveServiceOptions {
+  vault_password?: string;
+  auth_method?: AuthMethod;
+  slot_id?: string | null;
 }
 
 export interface ImportSecretInput {
@@ -624,4 +658,73 @@ export function formatTapUnlockCta(
 
   const fallbackLabel = slot.label.trim() || "Master Password";
   return `${verb} with ${fallbackLabel}`;
+}
+
+export const RISKY_INTERPRETER_COMMANDS = new Set<string>([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "fish",
+  "python",
+  "python3",
+  "node",
+  "perl",
+  "ruby",
+  "php",
+  "pwsh",
+  "powershell",
+  "cmd",
+  "cmd.exe",
+  "env",
+  "awk",
+  "gawk",
+  "xargs",
+  "find",
+]);
+
+/**
+ * Split comma- or newline-delimited executable names/paths, trim whitespace,
+ * and deduplicate non-empty entries while preserving order.
+ */
+export function parseAllowedCommandsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of raw.split(/[,\r\n]+/)) {
+    const trimmed = part.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      result.push(trimmed);
+    }
+  }
+  return result;
+}
+
+/**
+ * Identify shell/interpreter/wrapper executables inside an allowed_commands
+ * entry list so the UI can warn users about arbitrary-command bypass risk.
+ */
+export function findRiskyInterpreterCommands(
+  commands: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const hits: string[] = [];
+  for (const raw of commands) {
+    const base = raw.trim().split(/[\\/]/).pop()?.toLowerCase() ?? "";
+    if (!base) continue;
+    const normalized =
+      base.endsWith(".exe") && RISKY_INTERPRETER_COMMANDS.has(base.slice(0, -4))
+        ? base.slice(0, -4)
+        : base;
+    if (
+      RISKY_INTERPRETER_COMMANDS.has(base) ||
+      RISKY_INTERPRETER_COMMANDS.has(normalized)
+    ) {
+      if (!seen.has(raw)) {
+        seen.add(raw);
+        hits.push(raw);
+      }
+    }
+  }
+  return hits;
 }
