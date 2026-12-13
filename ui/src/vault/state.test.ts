@@ -15,6 +15,7 @@ import {
   createInitialVaultState,
   filterAuditEvents,
   filterServices,
+  findRiskyInterpreterCommands,
   getCooldownRemainingSeconds,
   isServiceTapEligible,
   matchesServiceFilter,
@@ -1434,5 +1435,68 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       label: "Lock",
     });
     expect(oauthUnlockedPlan.secondaryDrawerToggle).toBeNull();
+  });
+
+  it("enforces allow_shell opt-in, interpreter warnings, overwrite flag, and v2 auth across types", () => {
+    expect(findRiskyInterpreterCommands(["gh", "python3", "/bin/bash", "stripe"])).toEqual([
+      "python3",
+      "/bin/bash",
+    ]);
+
+    // allowShell=true only emitted when allowedCommands is empty
+    const shellOptIn = validateAddServiceForm(
+      makeBaseAddForm({
+        allowShell: true,
+        overwrite: true,
+        secretValue: "tok",
+        vaultPassword: "pw",
+      }),
+    );
+    expect(shellOptIn.ok).toBe(true);
+    if (shellOptIn.ok) {
+      expect(shellOptIn.payload.allow_shell).toBe(true);
+      expect(shellOptIn.payload.overwrite).toBe(true);
+    }
+
+    const cmdsOverrideShell = validateAddServiceForm(
+      makeBaseAddForm({
+        allowShell: true,
+        allowedCommandsRaw: "gh",
+        secretValue: "tok",
+        vaultPassword: "pw",
+      }),
+    );
+    expect(cmdsOverrideShell.ok).toBe(true);
+    if (cmdsOverrideShell.ok) {
+      expect(cmdsOverrideShell.payload.allowed_commands).toEqual(["gh"]);
+      expect(cmdsOverrideShell.payload.allow_shell).toBeUndefined();
+    }
+
+    // Vault v2 requires Master Password or tap even for OAuth / metadata-only services
+    const v2OauthMissingPw = validateAddServiceForm(
+      makeBaseAddForm({
+        service: "gcp",
+        type: "oauth",
+        unlockCommand: "gcloud auth login",
+        vaultPassword: "",
+      }),
+      { isV2: true, authMode: "password" },
+    );
+    expect(v2OauthMissingPw.ok).toBe(false);
+
+    const v2OauthTap = validateAddServiceForm(
+      makeBaseAddForm({
+        service: "gcp",
+        type: "oauth",
+        unlockCommand: "gcloud auth login",
+        vaultPassword: "",
+      }),
+      { isV2: true, authMode: "tap", slotId: "touchid-1" },
+    );
+    expect(v2OauthTap.ok).toBe(true);
+    if (v2OauthTap.ok) {
+      expect(v2OauthTap.payload.auth_method).toBe("tap");
+      expect(v2OauthTap.payload.slot_id).toBe("touchid-1");
+    }
   });
 });

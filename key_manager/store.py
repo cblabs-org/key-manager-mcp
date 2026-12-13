@@ -1,13 +1,16 @@
-"""In-memory credential store with TTL enforcement and Unix socket IPC.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/store.py
 
-Decrypted credentials are held in memory only — never written to disk.
-A background reaper thread clears expired entries. A Unix domain socket
-allows the CLI to communicate with the running MCP server to load/unload
-credentials.
+Thread-safe in-memory credential store with 7-day bounded TTL reaper, authenticated
+local socket/TCP IPC (``SocketServer`` / ``SocketClient``), rate limiting, secret output
+scrubbing, and ``0o600`` rotated ``audit.jsonl`` logging.
 
-Socket protocol: JSON-line messages over a Unix domain socket.
-Request:  {"action": "load", "service": "hermes", "value": "<base64>", "ttl": 14400}
-Response: {"ok": true} or {"ok": false, "error": "..."}
+Exported API Summary:
+  - CredentialEntry, CredentialStore, SocketServer, SocketClient: Core store and authenticated IPC classes.
+  - UnlockRateLimiter, AuditEvent, AuditLog, scrub_secrets: Rate-limiting, auditing, and redaction helpers.
+  - parse_duration, format_duration, MAX_TTL_SECONDS: Bounded TTL parsing and formatting.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import hmac
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import shlex
@@ -48,8 +52,12 @@ logger = logging.getLogger(__name__)
 DEFAULT_SOCKET_PATH = Path.home() / ".key-manager" / "sock"
 DEFAULT_SOCKET_TIMEOUT = 5.0
 MAX_MESSAGE_BYTES = 1_000_000
+MAX_TTL_SECONDS = 7 * 24 * 3600  # 7 days
 DURATION_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", re.ASCII)
 MUTATING_IPC_ACTIONS: frozenset[str] = frozenset({"load", "unload", "unload_all"})
+AUTHENTICATED_IPC_ACTIONS: frozenset[str] = frozenset(
+    {"load", "unload", "unload_all", "status", "is_unlocked"}
+)
 
 
 def parse_duration(s: str) -> int:
@@ -74,7 +82,11 @@ def parse_duration(s: str) -> int:
     if s.isascii() and s.isdigit():
         seconds = int(s)
         if seconds <= 0:
-            raise ValueError(f"Could not parse duration: '{s}'")
+            raise ValueError(f"Could not parse duration: {s!r} (must be > 0)")
+        if seconds > MAX_TTL_SECONDS:
+            raise ValueError(
+                f"Duration exceeds maximum allowed TTL ({MAX_TTL_SECONDS}s / 7 days): {s!r}"
+            )
         return seconds
 
     match = DURATION_RE.fullmatch(s)
@@ -87,7 +99,11 @@ def parse_duration(s: str) -> int:
     seconds = hours * 3600 + minutes * 60 + secs
 
     if seconds <= 0:
-        raise ValueError(f"Could not parse duration: '{s}'")
+        raise ValueError(f"Could not parse duration: {s!r} (must be > 0)")
+    if seconds > MAX_TTL_SECONDS:
+        raise ValueError(
+            f"Duration exceeds maximum allowed TTL ({MAX_TTL_SECONDS}s / 7 days): {s!r}"
+        )
 
     return seconds
 
@@ -468,14 +484,43 @@ class AuditEvent:
 
 
 class AuditLog:
-    """Thread-safe bounded in-memory ring buffer of sanitized AuditEvents."""
+    """Thread-safe bounded in-memory ring buffer of sanitized AuditEvents with optional 0o600 disk log."""
 
-    def __init__(self, maxlen: int = 100) -> None:
+    def __init__(
+        self,
+        maxlen: int = 100,
+        *,
+        log_path: Path | None = None,
+        max_file_bytes: int = 1_048_576,
+    ) -> None:
         if maxlen < 1:
             raise ValueError("maxlen must be >= 1")
         self.maxlen = maxlen
+        self.log_path = Path(log_path) if log_path is not None else None
+        self.max_file_bytes = max(1024, int(max_file_bytes))
         self._events: deque[AuditEvent] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
+
+    def _append_disk(self, event: AuditEvent) -> None:
+        if self.log_path is None:
+            return
+        try:
+            parent = self.log_path.parent
+            if not parent.exists():
+                secure_mkdir(parent, 0o700)
+            if self.log_path.exists() and self.log_path.stat().st_size >= self.max_file_bytes:
+                rotated = self.log_path.with_name(f"{self.log_path.name}.1")
+                os.replace(self.log_path, rotated)
+                secure_chmod_file(rotated, 0o600)
+            line = (json.dumps(event.to_dict()) + "\n").encode("utf-8")
+            fd = os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, line)
+            finally:
+                os.close(fd)
+            secure_chmod_file(self.log_path, 0o600)
+        except OSError:
+            logger.debug("Unable to persist audit event to %s", self.log_path, exc_info=True)
 
     def record(
         self,
@@ -496,6 +541,7 @@ class AuditLog:
         )
         with self._lock:
             self._events.append(event)
+            self._append_disk(event)
         return event
 
     def recent(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -599,6 +645,7 @@ class SocketServer:
         self._server_socket: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        self._conn_sem = threading.Semaphore(8)
 
     def _probe_tcp_endpoint(self) -> None:
         """Raise ``RuntimeError`` if ``self.endpoint_path`` points to a live TCP server."""
@@ -747,16 +794,31 @@ class SocketServer:
         self.bound_port = None
         logger.info("Socket server stopped")
 
+    def _serve_connection(self, conn: socket.socket) -> None:
+        try:
+            self._handle_connection(conn)
+        finally:
+            try:
+                conn.close()
+            finally:
+                self._conn_sem.release()
+
     def _accept_loop(self) -> None:
-        """Accept connections and handle them."""
+        """Accept connections and handle them concurrently on bounded worker threads."""
         while not self._stop_event.is_set():
             try:
                 assert self._server_socket is not None
                 conn, _ = self._server_socket.accept()
-                try:
-                    self._handle_connection(conn)
-                finally:
+                if not self._conn_sem.acquire(timeout=1.0):
                     conn.close()
+                    continue
+                worker = threading.Thread(
+                    target=self._serve_connection,
+                    args=(conn,),
+                    daemon=True,
+                    name="key-manager-ipc-worker",
+                )
+                worker.start()
             except socket.timeout:
                 continue
             except OSError:
@@ -806,7 +868,7 @@ class SocketServer:
 
         action = request["action"]
 
-        if action in MUTATING_IPC_ACTIONS:
+        if action in AUTHENTICATED_IPC_ACTIONS:
             token = request.get("token")
             if (
                 not isinstance(token, str)
@@ -829,8 +891,11 @@ class SocketServer:
                 return {"ok": False, "error": "Invalid value: expected base64 string"}
 
             ttl = request.get("ttl", 14400)
-            if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0:
-                return {"ok": False, "error": "Invalid ttl: must be a positive integer"}
+            if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0 or ttl > MAX_TTL_SECONDS:
+                return {
+                    "ok": False,
+                    "error": f"Invalid ttl: must be an integer between 1 and {MAX_TTL_SECONDS}",
+                }
 
             raw_buf: bytearray | None = None
             try:
@@ -976,7 +1041,7 @@ class SocketClient:
         """Send a request and receive a response."""
         payload = dict(request)
         if (
-            payload.get("action") in MUTATING_IPC_ACTIONS
+            payload.get("action") in AUTHENTICATED_IPC_ACTIONS
             and "token" not in payload
             and self.token_path.is_file()
         ):

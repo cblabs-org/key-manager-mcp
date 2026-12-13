@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/main.ts
+ * Description: Entrypoint for the full Key Manager Vault Console (`vault.html`),
+ *              orchestrating state hydration, polling, cards, dialogs, and Activity Log.
+ * Exported API: Bundle entrypoint (auto-initializes on DOM root `#app`).
+ */
+
 import "../styles/tokens.css";
 import "../styles/vault.css";
 import {
@@ -74,7 +84,7 @@ async function main(): Promise<void> {
 
   const client = createKeyManagerClient({
     name: "key-manager-vault",
-    version: "0.1.0",
+    version: "1.0.0",
   });
 
   // -------------------------------------------------------------------------
@@ -576,8 +586,12 @@ async function main(): Promise<void> {
       }
       return res;
     },
-    onRemoveService: async (service: string, deleteVaultFile: boolean) => {
-      const res = await client.removeService(service, deleteVaultFile);
+    onRemoveService: async (
+      service: string,
+      deleteVaultFile: boolean,
+      options,
+    ) => {
+      const res = await client.removeService(service, deleteVaultFile, options);
       if (res.ok) {
         if (state.focusService === service) {
           state = { ...state, focusService: null };
@@ -654,7 +668,7 @@ async function main(): Promise<void> {
   // -------------------------------------------------------------------------
   // Render Coordinator
   // -------------------------------------------------------------------------
-  let contextualActionMode: "init" | "migrate" | "unseal" | null = null;
+  let contextualActionMode: "init" | "migrate" | "unseal" | "resign" | null = null;
 
   function render(): void {
     // Header controls
@@ -719,24 +733,39 @@ async function main(): Promise<void> {
       const isSealed =
         sec.session_mode === "password_session_plus_tap" &&
         !sec.session_unsealed;
+      const macMissing = sec.manifest_mac_present === false;
       securityBadge.hidden = false;
       securitySlotsBtn.hidden = false;
       securitySlotsBtn.disabled = !state.isConnected;
 
-      if (isSealed) {
+      if (macMissing) {
+        securityBadge.className = "badge badge-warning";
+        securityBadge.textContent = "Manifest Unverified";
+        securityActionBtn.hidden = false;
+        securityActionBtn.textContent = "Re-sign Manifest";
+        securityActionBtn.disabled = !state.isConnected;
+        contextualActionMode = "resign";
+
+        setupCalloutEl.hidden = false;
+        setupCalloutText.textContent =
+          "manifest.yaml HMAC signature is missing or invalid. Inspect and re-sign with your Master Password to unlock or update Vault v2 secrets.";
+        setupCalloutActionBtn.textContent = "Re-sign Manifest";
+        setupCalloutActionBtn.disabled = !state.isConnected;
+      } else if (isSealed) {
         securityBadge.className = "badge badge-warning";
         securityBadge.textContent = "Session Sealed";
         securityActionBtn.hidden = false;
         securityActionBtn.textContent = "Unseal";
         securityActionBtn.disabled = !state.isConnected;
         contextualActionMode = "unseal";
+        setupCalloutEl.hidden = true;
       } else {
         securityBadge.className = "badge badge-success";
         securityBadge.textContent = summarizeV2SecurityBadge(sec);
         securityActionBtn.hidden = true;
         contextualActionMode = null;
+        setupCalloutEl.hidden = true;
       }
-      setupCalloutEl.hidden = true;
     }
 
     loadingPill.hidden = !state.isLoading;
@@ -1127,7 +1156,7 @@ async function main(): Promise<void> {
           dialogs.openImportDialog(svc, state.vaultSecurity);
         },
         onOpenDeleteDialog: (svc: ServiceSummary) => {
-          dialogs.openDeleteDialog(svc);
+          dialogs.openDeleteDialog(svc, state.vaultSecurity);
         },
         onOpenMigrateDialog: () => {
           securityDialogs.openSetupWizard(state.vaultSecurity, "migrate");
@@ -1232,6 +1261,41 @@ async function main(): Promise<void> {
     securityDialogs.openSecuritySlotsDialog(state.vaultSecurity);
   });
 
+  function openVaultManifestModal(): void {
+    if (!state.manifestPath) return;
+    dialogs.openManifestDialog({
+      manifestPath: state.manifestPath,
+      manifestYaml: state.manifestYaml,
+      canOpenInEditor: !state.auxPaneFileUnsupported && state.isConnected,
+      vaultSecurity: state.vaultSecurity,
+      onResignManifest: async (masterPassword: string) => {
+        const res = await client.resignManifest(masterPassword);
+        if (res.ok) {
+          await refreshVaultState({ silent: true });
+          setGlobalBanner("success", "manifest.yaml verified and re-signed.");
+          announce("manifest.yaml re-signed");
+        }
+        return res;
+      },
+      onOpenInEditor: async () => {
+        if (!state.manifestPath) return false;
+        const res = await client.toggleAuxPaneFile(state.manifestPath);
+        if (!res.ok) {
+          if (res.unsupported || res.isError) {
+            state = { ...state, auxPaneFileUnsupported: true };
+            render();
+            return false;
+          }
+          if (res.error) {
+            setGlobalBanner("warning", res.error);
+          }
+          return false;
+        }
+        return true;
+      },
+    });
+  }
+
   securityActionBtn.addEventListener("click", () => {
     if (contextualActionMode === "init") {
       securityDialogs.openSetupWizard(state.vaultSecurity, "init");
@@ -1239,12 +1303,16 @@ async function main(): Promise<void> {
       securityDialogs.openSetupWizard(state.vaultSecurity, "migrate");
     } else if (contextualActionMode === "unseal") {
       securityDialogs.openSecuritySlotsDialog(state.vaultSecurity);
+    } else if (contextualActionMode === "resign") {
+      openVaultManifestModal();
     }
   });
 
   setupCalloutActionBtn.addEventListener("click", () => {
     if (contextualActionMode === "migrate") {
       securityDialogs.openSetupWizard(state.vaultSecurity, "migrate");
+    } else if (contextualActionMode === "resign") {
+      openVaultManifestModal();
     } else {
       securityDialogs.openSetupWizard(state.vaultSecurity, "init");
     }
@@ -1264,28 +1332,7 @@ async function main(): Promise<void> {
   });
 
   viewManifestBtn.addEventListener("click", () => {
-    if (!state.manifestPath) return;
-    dialogs.openManifestDialog({
-      manifestPath: state.manifestPath,
-      manifestYaml: state.manifestYaml,
-      canOpenInEditor: !state.auxPaneFileUnsupported && state.isConnected,
-      onOpenInEditor: async () => {
-        if (!state.manifestPath) return false;
-        const res = await client.toggleAuxPaneFile(state.manifestPath);
-        if (!res.ok) {
-          if (res.unsupported || res.isError) {
-            state = { ...state, auxPaneFileUnsupported: true };
-            render();
-            return false;
-          }
-          if (res.error) {
-            setGlobalBanner("warning", res.error);
-          }
-          return false;
-        }
-        return true;
-      },
-    });
+    openVaultManifestModal();
   });
 
   lockAllBtn.addEventListener("click", async () => {

@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/shared/app-client.ts
+ * Description: Zod-validated MCP Apps SDK wrapper (`KeyManagerAppClient`) for
+ *              connecting Vault Console and Unlock Card bundles to host tools.
+ * Exported API: createKeyManagerClient, extractToolPayload, toFileUri, isUnsupportedAuxPaneFileError, KeyManagerAppClient
+ */
+
 import {
   App,
   applyDocumentTheme,
@@ -32,6 +42,7 @@ import {
   type KmAppVaultMigratePayload,
   type KmAppVaultSessionPayload,
   type LockServiceInput,
+  type RemoveServiceOptions,
   type SlotEnrollInput,
   type SlotRevokeInput,
   type UnlockServiceOptions,
@@ -424,6 +435,9 @@ export class KeyManagerAppClient {
     if (input.ssh_managed_in_vault !== undefined) {
       args.ssh_managed_in_vault = input.ssh_managed_in_vault;
     }
+    if (input.overwrite !== undefined) {
+      args.overwrite = input.overwrite;
+    }
 
     return this.callMutationTool(
       "km_app_add_service",
@@ -460,14 +474,37 @@ export class KeyManagerAppClient {
   async removeService(
     service: string,
     deleteVaultFile = false,
+    options?: RemoveServiceOptions,
   ): Promise<KmAppRemovePayload> {
+    const args: Record<string, unknown> = {
+      service,
+      delete_vault_file: deleteVaultFile,
+    };
+    if (options?.vault_password) {
+      args.vault_password = options.vault_password;
+    }
+    if (options?.auth_method) {
+      args.auth_method = options.auth_method;
+    }
+    if (options?.slot_id) {
+      args.slot_id = options.slot_id;
+    }
     return this.callMutationTool(
       "km_app_remove_service",
-      {
-        service,
-        delete_vault_file: deleteVaultFile,
-      },
+      args,
       KmAppRemovePayloadSchema,
+    );
+  }
+
+  async resignManifest(
+    masterPassword: string,
+  ): Promise<KmAppVaultSessionPayload> {
+    return this.callMutationTool(
+      "km_app_resign_manifest",
+      {
+        master_password: masterPassword,
+      },
+      KmAppVaultSessionPayloadSchema,
     );
   }
 

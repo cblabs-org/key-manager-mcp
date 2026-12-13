@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
-"""Validate, install, and migrate the Key Manager Antigravity plugin bundle.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: scripts/install_plugin.py
 
-Stdlib-only installer/migration script (Python >= 3.11):
-- Validates `plugin/` against Antigravity plugin loader rules (and optionally
-  invokes `agy plugin validate <dir> --strict` when `agy` is on PATH).
-- Symlinks (or copies with `--copy`) `plugin/` into
-  `~/.gemini/config/plugins/key-manager`.
-- Ensures `~/.local/bin/key-manager` points to `<repo>/.venv/bin/key-manager`
-  without clobbering non-symlink files unless `--force` is given.
-- Safely removes any standalone `"key-manager"` server entry from
-  `~/.gemini/config/mcp_config.json` (with `--dry-run`, unique timestamped
-  `.bak.<YYYYMMDDTHHMMSS>` backup, and atomic mode-preserving write) so two
-  server processes never compete for `~/.key-manager/sock`.
+Stdlib-only validator, installer, and standalone config migrator for the
+``key-manager`` Antigravity plugin bundle (`plugin/`), validating manifests,
+hooks, rules, skills, CLI symlinks, and macOS helper pre-builds.
 
-Never reads or modifies `~/.gemini/config/config.json` or `~/.key-manager/`.
+Exported API Summary:
+  - validate_plugin_bundle, install_plugin_link, install_cli_symlink, ensure_macos_helper, migrate_standalone_mcp_config, main: Plugin lifecycle helpers.
 """
 
 from __future__ import annotations
@@ -280,6 +276,56 @@ def _validate_agents_rules(plugin_root: Path) -> str | None:
     return f"rules/AGENTS.md OK ({len(raw_bytes)} bytes, no frontmatter)"
 
 
+def _validate_hooks_json(plugin_root: Path) -> str | None:
+    """Validate optional `hooks.json` structure and referenced bundled scripts."""
+    hooks_path = plugin_root / "hooks.json"
+    if not os.path.lexists(hooks_path):
+        return None
+    if not hooks_path.is_file():
+        raise ValueError(f"hooks.json must be a regular file: {hooks_path}")
+
+    data = _load_json_object(hooks_path, "hooks.json")
+    hook_count = 0
+    for hook_name, hook_cfg in data.items():
+        if not isinstance(hook_name, str) or not hook_name.strip():
+            raise ValueError("hooks.json top-level hook keys must be non-empty strings")
+        if not isinstance(hook_cfg, dict):
+            raise ValueError(f"hooks.json['{hook_name}'] must be an object")
+
+        for event_name in ("PreToolUse", "PostToolUse"):
+            groups = hook_cfg.get(event_name)
+            if groups is None:
+                continue
+            if not isinstance(groups, list):
+                raise ValueError(f"hooks.json['{hook_name}'].{event_name} must be an array")
+            for group in groups:
+                if not isinstance(group, dict):
+                    raise ValueError(f"hooks.json['{hook_name}'].{event_name} items must be objects")
+                matcher = group.get("matcher")
+                if not isinstance(matcher, str):
+                    raise ValueError(f"hooks.json['{hook_name}'].{event_name} group requires string 'matcher'")
+                handlers = group.get("hooks")
+                if not isinstance(handlers, list) or not handlers:
+                    raise ValueError(f"hooks.json['{hook_name}'].{event_name} group requires non-empty 'hooks' array")
+                for handler in handlers:
+                    if not isinstance(handler, dict):
+                        raise ValueError(f"hooks.json['{hook_name}'].{event_name} handler must be an object")
+                    cmd = handler.get("command")
+                    if not isinstance(cmd, str) or not cmd.strip():
+                        raise ValueError(f"hooks.json['{hook_name}'].{event_name} handler requires 'command'")
+                    for rel_ref in [tok for tok in cmd.split() if tok.startswith("./scripts/") or tok.startswith("scripts/")]:
+                        resolved = (plugin_root / rel_ref).resolve()
+                        if plugin_root not in resolved.parents:
+                            raise ValueError(f"hooks.json script escapes plugin root: {rel_ref}")
+                        if not resolved.is_file():
+                            raise ValueError(f"hooks.json references missing script: {rel_ref}")
+                        if os.name == "posix" and not os.access(resolved, os.X_OK):
+                            raise ValueError(f"hooks.json referenced script is not executable: {rel_ref}")
+                    hook_count += 1
+
+    return f"hooks.json OK ({hook_count} tool hook handler(s))"
+
+
 def _validate_skill_markdown(plugin_root: Path) -> str:
     """Validate `skills/key-manager/SKILL.md` exists and has valid frontmatter."""
     skill_path = plugin_root / "skills" / EXPECTED_PLUGIN_NAME / "SKILL.md"
@@ -314,6 +360,10 @@ def validate_plugin_bundle(plugin_dir: Path, run_agy: bool = True) -> list[str]:
     agents_note = _validate_agents_rules(plugin_root)
     if agents_note:
         notes.append(agents_note)
+
+    hooks_note = _validate_hooks_json(plugin_root)
+    if hooks_note:
+        notes.append(hooks_note)
 
     notes.append(_validate_skill_markdown(plugin_root))
 

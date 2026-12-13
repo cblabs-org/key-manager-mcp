@@ -1,4 +1,15 @@
-"""Pluggable unlock provider protocol, status types, and RAM session holder."""
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/providers/base.py
+
+Pluggable ``UnlockProvider`` protocol, provider availability/error types, and zeroable
+in-RAM workday session share holder (``VaultSessionStore``).
+
+Exported API Summary:
+  - UnlockProvider, ProviderStatus, VaultSessionStore: Core provider interface and RAM session store.
+  - ProviderError, ProviderUnavailableError, UserCancelledError, VMK_BYTES, DEFAULT_SESSION_TTL_SECONDS: Exceptions and constants.
+"""
 
 from __future__ import annotations
 

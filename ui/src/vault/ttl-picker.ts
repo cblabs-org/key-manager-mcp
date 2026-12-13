@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/ttl-picker.ts
+ * Description: Accessible TTL preset/custom selector and Show/Hide password field
+ *              components shared across Vault Console modals.
+ * Exported API: createTtlPicker, createPasswordInput, TtlPickerHandle, PasswordInputHandle
+ */
+
 import { el } from "../shared/dom";
 import { TTL_PRESETS } from "../shared/ttl";
 

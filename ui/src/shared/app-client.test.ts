@@ -730,6 +730,50 @@ describe("KeyManagerAppClient", () => {
       },
     });
     expect(pwRes.ok).toBe(true);
+
+    // removeService with Vault v2 auth options
+    stub.callServerTool.mockResolvedValueOnce({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            ok: true,
+            service: "github",
+            deleted_vault_file: true,
+          }),
+        },
+      ],
+    });
+    const remRes = await client.removeService("github", true, {
+      auth_method: "password",
+      vault_password: "new",
+    });
+    expect(stub.callServerTool).toHaveBeenLastCalledWith({
+      name: "km_app_remove_service",
+      arguments: {
+        service: "github",
+        delete_vault_file: true,
+        vault_password: "new",
+        auth_method: "password",
+      },
+    });
+    expect(remRes.ok).toBe(true);
+
+    // resignManifest
+    stub.callServerTool.mockResolvedValueOnce({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ ok: true, vault_security: sampleSecurity }),
+        },
+      ],
+    });
+    const resignRes = await client.resignManifest("new");
+    expect(stub.callServerTool).toHaveBeenLastCalledWith({
+      name: "km_app_resign_manifest",
+      arguments: { master_password: "new" },
+    });
+    expect(resignRes.ok).toBe(true);
   });
 });
 

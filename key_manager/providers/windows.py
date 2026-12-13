@@ -1,12 +1,15 @@
-"""Windows Hello WinRT ``UserConsentVerifier`` + Win32 DPAPI unlock provider.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/providers/windows.py
 
-Protects split-key shares at rest using stdlib ``ctypes`` Win32 DPAPI
-(``CryptProtectData`` / ``CryptUnprotectData`` with ``CRYPTPROTECT_UI_FORBIDDEN``
-and domain-separated per-vault/per-slot entropy) and enforces live human user
-presence via Windows Hello ``UserConsentVerifier`` invoked through a 100%
-static PowerShell WinRT script with isolated ``KM_HELLO_REASON`` env passing.
+Windows Hello WinRT ``UserConsentVerifier`` + Win32 DPAPI unlock provider (``windows_hello``).
+Uses stdlib ``ctypes`` DPAPI with domain-separated entropy and a static PowerShell WinRT
+script with environment-passed prompts (safe to import on non-Windows platforms).
 
-Safe to import on POSIX (macOS/Linux) with zero compiled C extensions.
+Exported API Summary:
+  - WindowsHelloProvider: Split-key UnlockProvider backed by Windows Hello and DPAPI.
+  - dpapi_protect, dpapi_unprotect: Cross-platform-safe Win32 DPAPI helpers.
 """
 
 from __future__ import annotations
@@ -566,7 +569,10 @@ class WindowsHelloProvider:
             token = self._parse_token(getattr(res, "stdout", ""))
             returncode = getattr(res, "returncode", 1)
             if returncode == 0 and token in ("Available", "0"):
-                return self._status(True, "Windows Hello ready")
+                return self._status(
+                    True,
+                    "Windows Hello ready (recommended: password_session_plus_tap mode for cryptographic session isolation)",
+                )
             detail_token = token or _clean_text(
                 getattr(res, "stderr", ""), f"exit {returncode}"
             )
