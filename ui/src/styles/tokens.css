@@ -530,6 +530,10 @@ dialog.km-dialog {
   box-shadow: var(--km-shadow-md);
 }
 
+dialog.km-dialog--wide {
+  max-width: min(640px, calc(100vw - 24px));
+}
+
 dialog.km-dialog[open] {
   display: flex;
   flex-direction: column;

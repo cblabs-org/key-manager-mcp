@@ -2593,3 +2593,290 @@ def test_new_v2_km_app_tools_via_mcp_call_tool_return_unwrapped_json(isolated_se
     )
     assert r_init_dup.structured_content is None
     assert json.loads(r_init_dup.content[0].text)["ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# WO-08.4: Live-Availability Priority, Multi-Key FIDO2 allowList & IPC Unlock
+# ---------------------------------------------------------------------------
+
+
+class _FakeMultiFidoProvider:
+    """In-memory fake FIDO2 provider supporting multi-key allowList matching."""
+
+    slot_type = "fido2_hmac"
+    enforces_user_presence = True
+
+    def __init__(self, *, available: bool = True) -> None:
+        self.available = available
+        self.tap_shares: dict[str, bytes] = {}
+        self.session_shares: dict[str, bytes] = {}
+        self.active_slot_id: str | None = None
+        self.multi_tap_calls: list[list[str]] = []
+        self.enroll_count = 0
+
+    def probe(self):
+        from key_manager.providers import ProviderStatus
+
+        return ProviderStatus(
+            slot_type=self.slot_type,
+            available=self.available,
+            label="FIDO2 Security Key",
+            enforces_user_presence=True,
+            detail="Detected fake FIDO2 key" if self.available else "No key connected",
+        )
+
+    def enroll(self, vault_id: str, slot_id: str, label: str, reason: str):
+        self.enroll_count += 1
+        share = bytes([0xA0 + self.enroll_count]) * 32
+        self.tap_shares[slot_id] = share
+        return share, {
+            "credential_id": f"cred-{slot_id}",
+            "device_label": f"Google Titan Key #{self.enroll_count}",
+            "user_verification": "discouraged",
+        }
+
+    def store_session_share(
+        self, vault_id: str, slot_id: str, share_session: bytes, provider_params: dict
+    ) -> None:
+        self.session_shares[slot_id] = bytes(share_session)
+
+    def load_session_share(
+        self, vault_id: str, slot_id: str, provider_params: dict
+    ) -> bytes:
+        return self.session_shares[slot_id]
+
+    def request_tap_share(
+        self, vault_id: str, slot_id: str, provider_params: dict, reason: str
+    ) -> bytes:
+        return self.tap_shares[slot_id]
+
+    def request_tap_for_enrolled_slots(
+        self, vault_id: str, slots: list, reason: str
+    ) -> tuple[str, bytes]:
+        slot_ids = [s.slot_id for s in slots]
+        self.multi_tap_calls.append(slot_ids)
+        chosen = self.active_slot_id or slot_ids[0]
+        return chosen, self.tap_shares[chosen]
+
+    def revoke(self, vault_id: str, slot_id: str, provider_params: dict) -> None:
+        self.tap_shares.pop(slot_id, None)
+        self.session_shares.pop(slot_id, None)
+
+
+class _ToggleableTouchIdProvider:
+    """In-memory fake Touch ID provider whose live availability can be toggled."""
+
+    slot_type = "macos_touchid"
+    enforces_user_presence = True
+
+    def __init__(self, *, available: bool = True) -> None:
+        self.available = available
+        self.tap_shares: dict[str, bytes] = {}
+        self.session_shares: dict[str, bytes] = {}
+
+    def probe(self):
+        from key_manager.providers import ProviderStatus
+
+        return ProviderStatus(
+            slot_type=self.slot_type,
+            available=self.available,
+            label="Mac Touch ID",
+            enforces_user_presence=True,
+            detail="Touch ID ready" if self.available else "Clamshell/SSH",
+        )
+
+    def enroll(self, vault_id: str, slot_id: str, label: str, reason: str):
+        share = b"\x55" * 32
+        self.tap_shares[slot_id] = share
+        return share, {"helper_mode": "keychain_biometric"}
+
+    def store_session_share(
+        self, vault_id: str, slot_id: str, share_session: bytes, provider_params: dict
+    ) -> None:
+        self.session_shares[slot_id] = bytes(share_session)
+
+    def load_session_share(
+        self, vault_id: str, slot_id: str, provider_params: dict
+    ) -> bytes:
+        return self.session_shares[slot_id]
+
+    def request_tap_share(
+        self, vault_id: str, slot_id: str, provider_params: dict, reason: str
+    ) -> bytes:
+        return self.tap_shares[slot_id]
+
+    def revoke(self, vault_id: str, slot_id: str, provider_params: dict) -> None:
+        self.tap_shares.pop(slot_id, None)
+        self.session_shares.pop(slot_id, None)
+
+
+def test_v2_live_priority_and_multi_fido2_allowlist_unlock(isolated_server):
+    """Verify live-availability priority in _vault_security_summary and multi-key FIDO2 allowList unlock."""
+    from key_manager.providers import ProviderRegistry
+
+    fido = _FakeMultiFidoProvider(available=True)
+    touch = _ToggleableTouchIdProvider(available=True)
+    registry = ProviderRegistry([touch, fido])
+    server.provider_registry = registry
+    ctx = _ui_ctx()
+
+    # Initialize v2 and enroll two FIDO2 keys (verifying unique slot_ids & device_label fallback)
+    init_res = json.loads(
+        asyncio.run(
+            server.km_app_vault_init(
+                master_password="master-pw",
+                enroll_slot_type="fido2_hmac",
+                slot_label="",
+                ctx=ctx,
+            )
+        )
+    )
+    assert init_res["ok"] is True
+    slots_after_1 = init_res["vault_security"]["slots"]
+    fido_slot_1 = next(s for s in slots_after_1 if s["slot_type"] == "fido2_hmac")
+    assert fido_slot_1["slot_id"] == "fido2-hmac"
+    assert fido_slot_1["label"] == "Google Titan Key #1"
+
+    enroll_2 = json.loads(
+        asyncio.run(
+            server.km_app_slot_enroll(
+                slot_type="fido2_hmac",
+                master_password="master-pw",
+                label="Backup Titan Key",
+                ctx=ctx,
+            )
+        )
+    )
+    assert enroll_2["ok"] is True
+    assert enroll_2["slot"]["slot_id"] == "fido2-hmac-2"
+    assert enroll_2["slot"]["label"] == "Backup Titan Key"
+
+    # Also enroll Touch ID after FIDO2 — Touch ID has higher priority when available
+    enroll_touch = json.loads(
+        asyncio.run(
+            server.km_app_slot_enroll(
+                slot_type="macos_touchid",
+                master_password="master-pw",
+                label="Mac Touch ID",
+                ctx=ctx,
+            )
+        )
+    )
+    assert enroll_touch["ok"] is True
+    assert enroll_touch["vault_security"]["default_tap_slot_id"] == "macos-touchid"
+
+    # When Touch ID becomes unavailable, default_tap_slot_id switches to fido2-hmac
+    touch.available = False
+    state_fido = json.loads(asyncio.run(server.km_app_state(ctx=ctx)))
+    assert state_fido["vault_security"]["default_tap_slot_id"] == "fido2-hmac"
+
+    # Store a v2 secret for demo-api and unlock by tapping the BACKUP FIDO2 key (fido2-hmac-2)
+    imp = json.loads(
+        asyncio.run(
+            server.km_app_import_secret(
+                service="demo-api",
+                secret_value="super-v2-token",
+                vault_password="master-pw",
+                auth_method="password",
+                ctx=ctx,
+            )
+        )
+    )
+    assert imp["ok"] is True
+
+    fido.active_slot_id = "fido2-hmac-2"
+    unlock_res = json.loads(
+        asyncio.run(server.km_app_unlock("demo-api", ttl="2h", auth_method="auto", ctx=ctx))
+    )
+    assert unlock_res["ok"] is True
+    assert fido.multi_tap_calls == [["fido2-hmac", "fido2-hmac-2"]]
+    assert isolated_server.store.get_value("demo-api") == b"super-v2-token"
+
+    # When both providers are unavailable, default_tap_slot_id is None
+    fido.available = False
+    state_none = json.loads(asyncio.run(server.km_app_state(ctx=ctx)))
+    assert state_none["vault_security"]["default_tap_slot_id"] is None
+
+
+def test_server_ipc_unlock_action_enforces_token_and_unlocks_v2(isolated_server, tmp_path):
+    """Verify authenticated local IPC 'unlock' action on _ServerSocketServer."""
+    from key_manager.providers import ProviderRegistry
+    from key_manager.store import SocketClient
+
+    fido = _FakeMultiFidoProvider(available=True)
+    server.provider_registry = ProviderRegistry([fido])
+    ctx = _ui_ctx()
+
+    # Initialize v2 with FIDO2 and import a v2 secret
+    assert json.loads(
+        asyncio.run(
+            server.km_app_vault_init(
+                master_password="ipc-master-pw",
+                enroll_slot_type="fido2_hmac",
+                slot_label="Titan Primary",
+                ctx=ctx,
+            )
+        )
+    )["ok"] is True
+    assert json.loads(
+        asyncio.run(
+            server.km_app_import_secret(
+                service="demo-api",
+                secret_value="ipc-secret-value",
+                vault_password="ipc-master-pw",
+                auth_method="password",
+                ctx=ctx,
+            )
+        )
+    )["ok"] is True
+
+    sock_path = tmp_path / "test-ipc.sock"
+    ipc_server = server._ServerSocketServer(
+        isolated_server.store,
+        socket_path=sock_path,
+        policy_provider=server._resolve_policy_for_ipc,
+        transport="tcp",
+    )
+    ipc_server.start()
+    try:
+        client = SocketClient(socket_path=sock_path, timeout=10.0)
+        # Missing token rejected
+        unauth = client._send_request(
+            {"action": "unlock", "service": "demo-api", "ttl": "1h", "auth_method": "tap"}
+        )
+        assert unauth["ok"] is False
+        assert "Unauthorized" in unauth["error"]
+
+        token = ipc_server.token_path.read_text(encoding="utf-8").strip()
+        # Authenticated tap unlock succeeds and pins policy
+        ok_tap = client._send_request(
+            {
+                "action": "unlock",
+                "token": token,
+                "service": "demo-api",
+                "ttl": "2h",
+                "auth_method": "tap",
+            }
+        )
+        assert ok_tap["ok"] is True
+        entry = isolated_server.store.get("demo-api")
+        assert entry is not None
+        assert entry.value == b"ipc-secret-value"
+        assert entry.pinned_policy is not None
+
+        # Unload and unlock via Master Password over IPC
+        isolated_server.store.unload("demo-api")
+        ok_pw = client._send_request(
+            {
+                "action": "unlock",
+                "token": token,
+                "service": "demo-api",
+                "ttl": "1h",
+                "auth_method": "password",
+                "password": "ipc-master-pw",
+            }
+        )
+        assert ok_pw["ok"] is True
+        assert isolated_server.store.get_value("demo-api") == b"ipc-secret-value"
+    finally:
+        ipc_server.stop()

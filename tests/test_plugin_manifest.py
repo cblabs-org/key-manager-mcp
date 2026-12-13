@@ -545,3 +545,137 @@ def test_main_dry_run_and_isolated_install(
     assert "key-manager" not in migrated["mcpServers"]
     assert "postgres" in migrated["mcpServers"]
     assert len(list(mcp_cfg.parent.glob("mcp_config.json.bak.*"))) == 1
+
+
+# ---------------------------------------------------------------------------
+# Cross-Platform Launcher (`launch_vault.py`) & macOS Helper Installer Tests
+# ---------------------------------------------------------------------------
+
+
+def _load_launch_vault() -> ModuleType:
+    launcher_path = PLUGIN_DIR / "scripts" / "launch_vault.py"
+    spec = importlib.util.spec_from_file_location("launch_vault", launcher_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_plugin_version_and_v2_rules_and_launcher_executable():
+    """Verify plugin.json v0.2.0, launch_vault.py executable bit, and v2 rules contract."""
+    data = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
+    assert data["version"] == "0.2.0"
+
+    launcher = PLUGIN_DIR / "scripts" / "launch_vault.py"
+    assert launcher.is_file()
+    assert os.access(launcher, os.X_OK)
+    assert stat.S_IMODE(launcher.stat().st_mode) & stat.S_IXUSR
+
+    sh_launcher = PLUGIN_DIR / "scripts" / "launch-vault.sh"
+    assert sh_launcher.is_file()
+    assert os.access(sh_launcher, os.X_OK)
+
+    agents_bytes = (PLUGIN_DIR / "rules" / "AGENTS.md").read_bytes()
+    assert len(agents_bytes) < 8192
+    agents_text = agents_bytes.decode("utf-8")
+    assert not agents_text.lstrip("\ufeff").lstrip().startswith("---")
+    for token in ("vault.meta.json", "ipc.token", "ssh-agent.sock", "key-manager init"):
+        assert token in agents_text
+
+
+def test_launch_vault_resolves_posix_and_windows_venv_paths(tmp_path: Path):
+    """Verify launch_vault.py resolves POSIX & Windows .venv paths cleanly."""
+    lv = _load_launch_vault()
+
+    # POSIX repo root via KEY_MANAGER_REPO_ROOT
+    posix_repo = tmp_path / "posix_repo"
+    posix_py = posix_repo / ".venv" / "bin" / "python"
+    posix_py.parent.mkdir(parents=True)
+    posix_py.write_text("", encoding="utf-8")
+
+    cmd_posix = lv.resolve_launch_command(
+        env={"KEY_MANAGER_REPO_ROOT": str(posix_repo)},
+        script_path=tmp_path / "isolated" / "plugin" / "scripts" / "launch_vault.py",
+        home_dir=tmp_path / "empty_home",
+        platform_name="darwin",
+        check_python=lambda p: p == posix_py,
+        which=lambda _name: None,
+        current_python=tmp_path / "no_km_python",
+    )
+    assert cmd_posix == [str(posix_py), "-m", "key_manager.server"]
+
+    # Windows repo root via KEY_MANAGER_REPO_ROOT
+    win_repo = tmp_path / "win_repo"
+    win_py = win_repo / ".venv" / "Scripts" / "python.exe"
+    win_py.parent.mkdir(parents=True)
+    win_py.write_text("", encoding="utf-8")
+
+    cmd_win = lv.resolve_launch_command(
+        env={"KEY_MANAGER_REPO_ROOT": str(win_repo)},
+        script_path=tmp_path / "isolated" / "plugin" / "scripts" / "launch_vault.py",
+        home_dir=tmp_path / "empty_home",
+        platform_name="win32",
+        check_python=lambda p: p == win_py,
+        which=lambda _name: None,
+        current_python=tmp_path / "no_km_python",
+    )
+    assert cmd_win == [str(win_py), "-m", "key_manager.server"]
+
+    # Sibling .venv via PLUGIN_ROOT
+    sibling_repo = tmp_path / "sibling_repo"
+    sibling_plugin = sibling_repo / "plugin"
+    sibling_plugin.mkdir(parents=True)
+    sibling_py = sibling_repo / ".venv" / "bin" / "python"
+    sibling_py.parent.mkdir(parents=True)
+    sibling_py.write_text("", encoding="utf-8")
+
+    cmd_sibling = lv.resolve_launch_command(
+        env={"PLUGIN_ROOT": str(sibling_plugin)},
+        script_path=tmp_path / "other" / "launch_vault.py",
+        home_dir=tmp_path / "empty_home",
+        platform_name="linux",
+        check_python=lambda p: p == sibling_py,
+        which=lambda _name: None,
+        current_python=tmp_path / "no_km_python",
+    )
+    assert cmd_sibling == [str(sibling_py), "-m", "key_manager.server"]
+
+
+def test_resolve_venv_cli_and_ensure_macos_helper_behaviors(tmp_path: Path):
+    """Verify cross-platform CLI resolution and dry-run/skip behavior of ensure_macos_helper."""
+    repo = tmp_path / "repo"
+    win_cli = repo / ".venv" / "Scripts" / "key-manager.exe"
+    win_cli.parent.mkdir(parents=True)
+    win_cli.write_text("", encoding="utf-8")
+    assert install_plugin.resolve_venv_cli(repo, platform_name="win32") == win_cli
+
+    posix_cli = repo / ".venv" / "bin" / "key-manager"
+    posix_cli.parent.mkdir(parents=True)
+    posix_cli.write_text("", encoding="utf-8")
+    assert install_plugin.resolve_venv_cli(repo, platform_name="darwin") == posix_cli
+
+    # Non-darwin skips cleanly
+    msg_linux = install_plugin.ensure_macos_helper(repo, platform_name="linux")
+    assert "Skipped" in msg_linux and "non-darwin" in msg_linux
+
+    # Missing build_macos_helper.py / Swift source skips cleanly on darwin
+    msg_missing = install_plugin.ensure_macos_helper(repo, platform_name="darwin")
+    assert "Skipped" in msg_missing
+
+    # Present source + missing swiftc skips cleanly
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "build_macos_helper.py").write_text("", encoding="utf-8")
+    (repo / "native" / "macos").mkdir(parents=True)
+    (repo / "native" / "macos" / "km-darwin-auth.swift").write_text("", encoding="utf-8")
+    msg_no_swiftc = install_plugin.ensure_macos_helper(
+        repo, platform_name="darwin", swiftc_path=""
+    )
+    assert "Skipped" in msg_no_swiftc and "swiftc" in msg_no_swiftc
+
+    # Dry-run logs only and creates no files
+    msg_dry = install_plugin.ensure_macos_helper(
+        repo, dry_run=True, platform_name="darwin", swiftc_path="/usr/bin/swiftc"
+    )
+    assert "[dry-run]" in msg_dry
+    assert not (tmp_path / ".key-manager").exists()

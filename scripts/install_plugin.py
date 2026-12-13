@@ -440,6 +440,75 @@ def install_plugin_link(
     return f"Created plugin symlink: {target_dir} -> {resolved_source}"
 
 
+def resolve_venv_cli(
+    repo_root: Path, *, platform_name: str | None = None
+) -> Path:
+    """Resolve the repository `.venv` CLI executable across POSIX and Windows."""
+    plat = platform_name if platform_name is not None else sys.platform
+    win_exe = repo_root / ".venv" / "Scripts" / f"{EXPECTED_PLUGIN_NAME}.exe"
+    win_plain = repo_root / ".venv" / "Scripts" / EXPECTED_PLUGIN_NAME
+    posix_bin = repo_root / ".venv" / "bin" / EXPECTED_PLUGIN_NAME
+    if plat == "win32":
+        for candidate in (win_exe, win_plain, posix_bin):
+            if candidate.exists():
+                return candidate
+        return win_exe
+    for candidate in (posix_bin, win_exe, win_plain):
+        if candidate.exists():
+            return candidate
+    return posix_bin
+
+
+def ensure_macos_helper(
+    repo_root: Path,
+    *,
+    dry_run: bool = False,
+    platform_name: str | None = None,
+    swiftc_path: str | None = None,
+) -> str:
+    """Optionally pre-build the macOS Touch ID Swift helper on Darwin.
+
+    Skips cleanly on non-Darwin platforms, or when the helper build script,
+    Swift source, or `swiftc` is absent. Never writes files in `dry_run` mode.
+    """
+    plat = platform_name if platform_name is not None else sys.platform
+    if plat != "darwin":
+        return "Skipped macOS Touch ID helper (non-darwin platform)."
+
+    build_script = repo_root / "scripts" / "build_macos_helper.py"
+    swift_src = repo_root / "native" / "macos" / "km-darwin-auth.swift"
+    if not build_script.is_file() or not swift_src.is_file():
+        return (
+            "Skipped macOS Touch ID helper "
+            "(build_macos_helper.py or km-darwin-auth.swift not found)."
+        )
+
+    resolved_swiftc = swiftc_path if swiftc_path is not None else shutil.which("swiftc")
+    if not resolved_swiftc:
+        return "Skipped macOS Touch ID helper (swiftc not found on PATH)."
+
+    if dry_run:
+        return (
+            f"[dry-run] Would pre-build macOS Touch ID helper via {build_script} "
+            f"(swiftc={resolved_swiftc})."
+        )
+
+    proc = subprocess.run(
+        [sys.executable, str(build_script), "--swiftc", str(resolved_swiftc)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        return (
+            f"Warning: macOS Touch ID helper pre-build failed (exit {proc.returncode})"
+            + (f": {detail}" if detail else "")
+        )
+    summary = (proc.stdout or "").strip() or "macOS Touch ID helper ready."
+    return summary
+
+
 def ensure_cli_symlink(
     venv_cli: Path,
     bin_link: Path,
@@ -672,6 +741,11 @@ def _build_parser(repo_root: Path) -> argparse.ArgumentParser:
         action="store_true",
         help="Skip removing standalone 'key-manager' entry from mcp_config.json.",
     )
+    parser.add_argument(
+        "--skip-macos-helper",
+        action="store_true",
+        help="Skip optional macOS Touch ID helper pre-compilation.",
+    )
     return parser
 
 
@@ -685,8 +759,10 @@ def main(argv: list[str] | None = None) -> int:
     target_dir = args.target_dir.expanduser()
     mcp_config_path = args.mcp_config.expanduser()
     bin_dir = args.bin_dir.expanduser()
-    venv_cli = repo_root / ".venv" / "bin" / EXPECTED_PLUGIN_NAME
-    bin_link = bin_dir / EXPECTED_PLUGIN_NAME
+    venv_cli = resolve_venv_cli(repo_root)
+    bin_link = bin_dir / (
+        f"{EXPECTED_PLUGIN_NAME}.exe" if sys.platform == "win32" else EXPECTED_PLUGIN_NAME
+    )
 
     try:
         notes = validate_plugin_bundle(plugin_dir, run_agy=not args.skip_agy)
@@ -709,6 +785,12 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
         )
         print(f"[cli] {cli_msg}")
+
+        if args.skip_macos_helper:
+            print("[macos-helper] Skipped macOS Touch ID helper (--skip-macos-helper).")
+        else:
+            helper_msg = ensure_macos_helper(repo_root, dry_run=args.dry_run)
+            print(f"[macos-helper] {helper_msg}")
 
         if args.skip_migrate:
             print("[migrate] Skipped standalone mcp_config.json migration (--skip-migrate).")

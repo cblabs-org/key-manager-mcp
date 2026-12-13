@@ -27,38 +27,38 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: bcb06a789b6ffe218bb1d123baaab27777807423ec369cddd13ae9d660dc5bc9
-status: APPROVED
+status: GRADUATED
 approved_at: '2026-12-07T13:22:27.271463Z'
-github_pr: null
+github_pr: 8
 work_orders:
 - id: WO-08.1
   slug: wo1-ui-v2-schemas-and-app-client
   title: Extend MCP App Shared Zod Schemas, Vault v2 Types, and App Client Methods
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 2ce1afdb6ccaebd7473376afa31a4e517048b621
 - id: WO-08.2
   slug: wo2-unlock-card-v2-tap-and-fallback
   title: Upgrade Inline Unlock Card to Vault v2 Tap-to-Unlock, TTL Picker, and Fallback
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 2
+  commit_sha: dba95f581c5f288bebf273d9f060655d6907288a
 - id: WO-08.3
   slug: wo3-vault-console-v2-and-bundles
   title: Upgrade Vault Console to v2 Setup/Migration Wizard, Slot Manager & Bundles
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 8c8ddfc8144ebbb05802d67b0be20a2d90fde2d8
 - id: WO-08.4
   slug: wo4-cli-v2-plugin-and-docs
   title: Upgrade CLI to Vault v2, Cross-Platform Plugin Launcher, Rules, Skill & Docs
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 4
+  commit_sha: 73403e54a44c03546b01777eb321ca1e7e4151d8
 ---
 
 # PR-08 — MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs
@@ -125,3 +125,18 @@ work_orders:
 | Date | Role | Action | Notes |
 |---|---|---|---|
 | 2026-12-07 | `pa` | Authored `PR-08` Implementation Plan & Work Orders `WO-08.1`–`WO-08.4` | Left `PROJECT.md` `status: PLANNED` and all `WORKORDER.md` specs `status: PENDING` awaiting human plan review prior to execution. |
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-08` / `pr-08-ui-and-cli-v2` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-07
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 2 — `APPROVED` (`428d44d9aa61`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-08.1 | COMPLETED | 3 | `2ce1afdb6cca` |
+| WO-08.2 | COMPLETED | 2 | `dba95f581c5f` |
+| WO-08.3 | COMPLETED | 3 | `8c8ddfc8144e` |
+| WO-08.4 | COMPLETED | 4 | `73403e54a44c` |
+<!-- pa:graduation-summary end -->

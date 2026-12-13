@@ -4,7 +4,7 @@ wo_id: WO-08.1
 pr_id: PR-08
 title: Extend MCP App Shared Zod Schemas, Vault v2 Types, and App Client Methods
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - ui/src/shared/types.ts
 - ui/src/shared/app-client.ts
@@ -29,7 +29,24 @@ verification_command: cd ui && npm run typecheck && npm test && npm run build &&
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: b362ed76f389dfe6c9b634b0ca1e7728cb30b7a01477fab67054964152c62078
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 3
+  receipt_id: rcpt_392d5ae65478
+  commit_sha: 2ce1afdb6ccaebd7473376afa31a4e517048b621
+  files_modified:
+  - key_manager/ui_dist/unlock-card.html
+  - key_manager/ui_dist/vault.html
+  - ui/src/shared/app-client.test.ts
+  - ui/src/shared/app-client.ts
+  - ui/src/shared/types.ts
+  verification_summary: 'cd ui && npm run typecheck && npm test && npm run build &&
+    cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m
+    pytest -v: ============================= 637 passed in 30.90s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-08.1 — Extend MCP App Shared Zod Schemas, Vault v2 Types, and App Client Methods
@@ -132,4 +149,37 @@ Upgrade the shared MCP App TypeScript schema and client layer (`ui/src/shared/ty
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+- **`ui/src/shared/types.ts`**:
+  - Added Vault v2 enums and inferred types (`VaultFormatSchema`, `VaultVersionSchema`, `SessionModeSchema`, `TapSlotTypeSchema`, `SlotTypeSchema`, `AuthMethodSchema`).
+  - Added `ProviderStatusSchema`, `KeySlotSummarySchema`, and `VaultSecuritySummarySchema` with safe defaults.
+  - Extended `ServiceSummarySchema` with additive optional v2 fields (`vault_format`, `allowed_commands`, `allow_shell`, `lock_on_sleep`, `confirm_each_use`, `ssh_managed_in_vault`) using `optionalFromNull` (`z.preprocess(null -> undefined, schema.optional()).optional()`) so omitted keys stay optional in TypeScript and absent in `.toEqual()` comparisons.
+  - Extended `KmAppStatePayloadSchema` (inherited by `OpenVaultPayloadSchema`) and the `"already_unlocked"`, `"locked"`, and `"unknown"` branches of `RequestUnlockPayloadSchema` with optional `vault_security`, and exported `RequestUnlockStructuredSchema` / `RequestUnlockStructured` aliases.
+  - Added v2 mutation response schemas (`KmAppVaultInitPayloadSchema`, `KmAppVaultMigratePayloadSchema`, `KmAppVaultSessionPayloadSchema`, `KmAppSlotMutatePayloadSchema`, `KmAppPasswordChangePayloadSchema`) with `.passthrough()` and compatibility normalization for backend keys (`migrated` -> `migrated_services`, `failed` -> `failed_services`, `revoked_slot_id` -> `removed_slot_id`), plus optional `cancelled` and `session_sealed` fields on `KmAppUnlockPayloadSchema` error envelopes.
+  - Extended `AddServiceInput`, updated `ImportSecretInput` (making `vault_password` optional for v2 tap imports), added `UnlockServiceOptions`, `VaultInitInput`, `VaultMigrateInput`, `VaultSessionAction`, `VaultSessionInput`, `SlotEnrollInput`, `SlotRevokeInput`, and `ChangeMasterPasswordInput`.
+  - Added pure presence-slot helpers: `getEnrolledAvailableTapSlots`, `resolvePrimaryTapSlot`, and `formatTapUnlockCta`.
+- **`ui/src/shared/app-client.ts`**:
+  - Overloaded `unlockService` to support both legacy positional `(service, password, ttl)` calls (preserving exact v1 wire payload) and v2 options `(service, options?: UnlockServiceOptions)` calls (`auth_method`, `slot_id`, optional `password`).
+  - Updated `addService` and `importSecret` to forward v2 fields (`auth_method`, `slot_id`, `allowed_commands`, `allow_shell`, `lock_on_sleep`, `confirm_each_use`, `ssh_managed_in_vault`) and support passwordless v2 secret imports.
+  - Added typed v2 client methods: `initVault`, `migrateVault`, `manageVaultSession`, `enrollSlot`, `revokeSlot`, and `changeMasterPassword`.
+- **`ui/src/shared/app-client.test.ts`**:
+  - Added 5 comprehensive test suites (bringing Vitest total to 42 tests across 4 files) covering legacy v1 vs. v2 schema parsing, presence-slot helpers across Touch ID / multi-key Google Titan FIDO2 / Windows Hello / unavailable & non-presence providers, `unlockService` overloads, passwordless `importSecret`, v2 `addService`, and all 6 new Vault v2 client methods.
+- **`key_manager/ui_dist/vault.html` & `key_manager/ui_dist/unlock-card.html`**:
+  - Rebuilt single-file zero-network Vite bundles (`411.05 kB` and `391.66 kB`) and verified against `tests/test_ui_assets.py`.
+
+### Verification Results
+- `cd ui && npm run typecheck`: PASS (`tsc --noEmit`, 0 errors)
+- `cd ui && npm test`: PASS (4 test files, 42 tests passed)
+- `cd ui && npm run build`: PASS (`vault.html` 411.05 kB, `unlock-card.html` 391.66 kB)
+- `pytest -v`: PASS (637 passed in 31.07s)
+
+### Decisions Made (`decisions_made`)
+- Wrapped optional v2 schema properties in `z.preprocess((v) => (v === null ? undefined : v), schema.optional()).optional()` so Zod v3 preserves optional TypeScript property modifiers (`prop?: T | undefined`) for existing `makeService()` fixtures in `ui/src/unlock-card/**` and `ui/src/vault/**` while still converting JSON `null` to `undefined`.
+- Normalized backend response key names via `z.preprocess` on `KmAppVaultMigratePayloadSchema` (`migrated` -> `migrated_services`, `failed` -> `failed_services`) and `KmAppSlotMutatePayloadSchema` (`revoked_slot_id` -> `removed_slot_id`) so both the exact `key_manager/server.py` JSON keys and the `WO-08.1` TypeScript property names work seamlessly.
+
+### Dead Ends (`dead_ends`)
+- None.
+
+### Out-of-Scope Findings (`out_of_scope_findings`)
+- In `key_manager/server.py` (forbidden file for `WO-08.1`), `km_app_vault_migrate` returns `migrated` (success) and `failed` (error), and `km_app_slot_revoke` returns `revoked_slot_id` (success), whereas `WO-08.1` named these fields `migrated_services`, `failed_services`, and `removed_slot_id`. Handled cleanly in `ui/src/shared/types.ts` via `z.preprocess` normalization + `.passthrough()` so downstream `WO-08.2` and `WO-08.3` can safely read either name without modifying `key_manager/server.py`.
+- Also noted that `km_app_slot_enroll` in `key_manager/server.py` currently derives `slot_id = slot_type.replace("_", "-")` (single slot ID per `slot_type` rather than unique IDs per FIDO2 key); worth keeping in mind for `WO-08.3` / `WO-08.4` if multi-key FIDO2 enrollment via UI is exercised.

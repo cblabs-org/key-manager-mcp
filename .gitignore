@@ -16,4 +16,8 @@ ui/.vite/
 ipc.token
 ipc.json
 
-
+# Native macOS helper (Swift) local build outputs
+native/macos/build/
+native/macos/km-darwin-auth
+*.dSYM/
+.swiftpm/

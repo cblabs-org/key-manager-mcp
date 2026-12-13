@@ -13,6 +13,7 @@ dependencies = [
     "cryptography>=44.0",
     "httpx>=0.27,<1.0",
     "pyyaml>=6.0",
+    "fido2>=1.2.0,<3.0",
 ]
 
 [project.scripts]
@@ -22,6 +23,8 @@ key-manager = "key_manager.cli:main"
 include = ["key_manager*"]
 
 [tool.setuptools.package-data]
+# The native macOS Touch ID helper source (native/macos/km-darwin-auth.swift) is compiled
+# on demand into ~/.key-manager/bin by key_manager.macos_helper / scripts/build_macos_helper.py.
 key_manager = ["ui_dist/*.html"]
 
 [dependency-groups]
