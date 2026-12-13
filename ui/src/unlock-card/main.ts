@@ -106,6 +106,31 @@ async function main(): Promise<void> {
       }
     },
 
+    onAuthModeChange: (authMode) => {
+      if (
+        (state.kind === "locked" ||
+          state.kind === "unlocked" ||
+          state.kind === "unknown") &&
+        !state.busy
+      ) {
+        setState({
+          ...state,
+          authMode,
+          inlineError: null,
+        });
+      }
+    },
+
+    onSlotChange: (slotId) => {
+      if (
+        state.kind === "locked" ||
+        state.kind === "unlocked" ||
+        state.kind === "unknown"
+      ) {
+        state = { ...state, selectedSlotId: slotId };
+      }
+    },
+
     onUnlock: async (password, ttl) => {
       if (state.kind !== "locked" || state.busy) return;
       const service = state.entry.service;
@@ -117,7 +142,11 @@ async function main(): Promise<void> {
       });
 
       try {
-        const res = await client.unlockService(service, password, ttl);
+        const res = await client.unlockService(service, {
+          password,
+          ttl,
+          authMethod: "password",
+        });
         if (state.kind !== "locked" || state.entry.service !== service) return;
         if (res.ok) {
           setState(applyUnlockSuccess(state, res.entry));
@@ -137,9 +166,54 @@ async function main(): Promise<void> {
       }
     },
 
+    onUnlockTap: async (ttl, slotId) => {
+      if (state.kind !== "locked" || state.busy) return;
+      const service = state.entry.service;
+      setState({
+        ...state,
+        busy: true,
+        inlineError: null,
+        statusNotice: null,
+      });
+
+      try {
+        const res = await client.unlockService(service, {
+          ttl,
+          authMethod: "tap",
+          slotId,
+        });
+        if (state.kind !== "locked" || state.entry.service !== service) return;
+        if (res.ok) {
+          setState(applyUnlockSuccess(state, res.entry));
+        } else {
+          setState(
+            applyUnlockFailure(
+              state,
+              res.error,
+              res.retry_after_seconds,
+              Date.now(),
+              { fromTap: true, sessionSealed: res.session_sealed },
+            ),
+          );
+        }
+      } catch (err) {
+        if (state.kind !== "locked" || state.entry.service !== service) return;
+        setState(
+          applyUnlockFailure(
+            state,
+            err instanceof Error ? err.message : "Failed to unlock credential.",
+            undefined,
+            Date.now(),
+            { fromTap: true },
+          ),
+        );
+      }
+    },
+
     onImportAndUnlock: async (input: ImportSecretInput) => {
       if (state.kind !== "locked" || state.busy) return;
       const service = state.entry.service;
+      const fromTap = input.auth_method === "tap";
       setState({
         ...state,
         busy: true,
@@ -153,7 +227,11 @@ async function main(): Promise<void> {
         if (res.ok) {
           setState(applyUnlockSuccess(state, res.entry));
         } else {
-          setState(applyUnlockFailure(state, res.error));
+          setState(
+            applyUnlockFailure(state, res.error, undefined, Date.now(), {
+              fromTap,
+            }),
+          );
         }
       } catch (err) {
         if (state.kind !== "locked" || state.entry.service !== service) return;
@@ -161,6 +239,9 @@ async function main(): Promise<void> {
           applyUnlockFailure(
             state,
             err instanceof Error ? err.message : "Failed to import secret.",
+            undefined,
+            Date.now(),
+            { fromTap },
           ),
         );
       }
@@ -246,7 +327,11 @@ async function main(): Promise<void> {
       });
 
       try {
-        const res = await client.unlockService(service, password, ttl);
+        const res = await client.unlockService(service, {
+          password,
+          ttl,
+          authMethod: "password",
+        });
         if (state.kind !== "unlocked" || state.entry.service !== service) return;
         if (res.ok) {
           setState(applyUnlockSuccess(state, res.entry));
@@ -266,6 +351,50 @@ async function main(): Promise<void> {
       }
     },
 
+    onExtendTtlTap: async (ttl, slotId) => {
+      if (state.kind !== "unlocked" || state.busy) return;
+      const service = state.entry.service;
+      setState({
+        ...state,
+        busy: true,
+        inlineError: null,
+        statusNotice: null,
+      });
+
+      try {
+        const res = await client.unlockService(service, {
+          ttl,
+          authMethod: "tap",
+          slotId,
+        });
+        if (state.kind !== "unlocked" || state.entry.service !== service) return;
+        if (res.ok) {
+          setState(applyUnlockSuccess(state, res.entry));
+        } else {
+          setState(
+            applyUnlockFailure(
+              state,
+              res.error,
+              res.retry_after_seconds,
+              Date.now(),
+              { fromTap: true, sessionSealed: res.session_sealed },
+            ),
+          );
+        }
+      } catch (err) {
+        if (state.kind !== "unlocked" || state.entry.service !== service) return;
+        setState(
+          applyUnlockFailure(
+            state,
+            err instanceof Error ? err.message : "Failed to extend TTL.",
+            undefined,
+            Date.now(),
+            { fromTap: true },
+          ),
+        );
+      }
+    },
+
     onDraftChange: (patch: Partial<UnknownServiceDraft>) => {
       if (state.kind === "unknown") {
         state = {
@@ -277,6 +406,7 @@ async function main(): Promise<void> {
 
     onRegisterService: async (input: AddServiceInput) => {
       if (state.kind !== "unknown" || state.busy) return;
+      const fromTap = input.auth_method === "tap";
       setState({
         ...state,
         busy: true,
@@ -291,7 +421,11 @@ async function main(): Promise<void> {
             applyServiceCreated(state, res.entry, { requestedTtl: input.ttl }),
           );
         } else {
-          setState(applyUnlockFailure(state, res.error));
+          setState(
+            applyUnlockFailure(state, res.error, undefined, Date.now(), {
+              fromTap,
+            }),
+          );
         }
       } catch (err) {
         if (state.kind !== "unknown") return;
@@ -299,6 +433,9 @@ async function main(): Promise<void> {
           applyUnlockFailure(
             state,
             err instanceof Error ? err.message : "Failed to register service.",
+            undefined,
+            Date.now(),
+            { fromTap },
           ),
         );
       }
