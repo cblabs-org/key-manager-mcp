@@ -2,21 +2,35 @@
 schema_version: 1
 wo_id: WO-03.3
 pr_id: PR-03
-title: "Update README.md & Add Plugin Manifest / Migration Unit Tests"
+title: Update README.md & Add Plugin Manifest / Migration Unit Tests
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
-  - README.md
-  - tests/test_plugin_manifest.py
+- README.md
+- tests/test_plugin_manifest.py
 forbidden_files: []
 required_skills:
-  - plugin
-  - mcp-app-development
-verification_command: "/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v && agy plugin validate plugin --strict"
+- plugin
+- mcp-app-development
+verification_command: /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+  -m pytest -v && agy plugin validate plugin --strict
 max_attempts: 5
 max_structural_failures: 2
-spec_hash: null
-completion: null
+spec_hash: 645e4e0461121453d77d10c83a24a609221730b1420d36b2cf8927717cd3efcf
+completion:
+  status: COMPLETED
+  attempt_num: 1
+  receipt_id: rcpt_a2a1da1229df
+  commit_sha: 879c2b7848b5d8ee9028aa33751d7c6ad6fbf579
+  files_modified:
+  - README.md
+  - tests/test_plugin_manifest.py
+  verification_summary: '/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v && agy plugin validate plugin --strict: ✔ Validation passed'
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-03.3 — Update README.md & Add Plugin Manifest / Migration Unit Tests
@@ -100,4 +114,22 @@ Your objective is to update `README.md` with complete, accurate documentation fo
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Implemented Documentation & Plugin/Migration Tests
+- [`README.md`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/README.md): Expanded project documentation grounded directly in [`key_manager/server.py`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/key_manager/server.py), [`key_manager/cli.py`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/key_manager/cli.py), [`key_manager/vault.py`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/key_manager/vault.py), [`key_manager/store.py`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/key_manager/store.py), [`key_manager/ssh.py`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/key_manager/ssh.py), [`key_manager/ui_assets.py`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/key_manager/ui_assets.py), `plugin/`, and [`scripts/install_plugin.py`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/scripts/install_plugin.py):
+  - Security architecture: Fernet + 480,000-iteration PBKDF2-HMAC-SHA256 (`~/.key-manager/vault/*.enc`), `0o700`/`0o600` filesystem and `~/.key-manager/sock` permissions, `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$` service slug validation, one-way in-memory `CredentialStore` secret flow, `UnlockRateLimiter` (5 failed attempts / 60s cooldown), `AuditLog` 100-event ring buffer with sanitized targets, SSRF/origin-pinning + 512 KiB response cap + `scrub_secrets` output redaction, and SSH `--` option-injection guard + ephemeral `0o700` `SSH_ASKPASS`.
+  - MCP App features & tools: `open_vault` (`ui://key-manager/vault.html`, `aux_pane`/`global` entrypoints), `request_unlock` (`ui://key-manager/unlock-card.html` inline card + CLI fallback), proxy tools (`list_credentials`, `credential_status`, `authenticated_request`, `run_with_credential`, `ssh_command`), capability-gated app-only `km_app_*` tools (`io.modelcontextprotocol/ui`), and password-required TTL extension policy.
+  - Antigravity plugin installation & standalone migration: `plugin/` bundle (`key-manager_vault`), `.venv/bin/python scripts/install_plugin.py --dry-run` / install flow, `~/.gemini/config/plugins/key-manager` and `~/.local/bin/key-manager` symlinking, and safe `.bak.<YYYYMMDDTHHMMSS>` migration removing standalone `"key-manager"` from `~/.gemini/config/mcp_config.json` while preserving `~/.key-manager/` and `~/.gemini/config/config.json`.
+  - CLI reference (`status`, `add`, `import`, `unlock`, `lock`, `encrypt`, `generate`, `remove`), environment variables (`KEY_MANAGER_DIR`, `KEY_MANAGER_UI_DIR`, `KEY_MANAGER_REPO_ROOT`), and local UI build/dev reload (`cd ui && npm install && npm run build`, `KEY_MANAGER_UI_DIR`).
+- [`tests/test_plugin_manifest.py`](file:///Users/mcneillm/Documents/Projects/key-manager-mcp/tests/test_plugin_manifest.py): Added 18 isolated tests verifying:
+  - `plugin/plugin.json` schema (`ALLOWED_PLUGIN_FIELDS`), 3 `suggestedPrompts`, and `plugin/assets/logo.svg` (`viewBox="0 0 128 128"`).
+  - `plugin/mcp_config.json` (`vault` present, `"key-manager"` absent, executable `${PLUGIN_ROOT}/scripts/launch-vault.sh`).
+  - `plugin/rules/AGENTS.md` (UTF-8, `< 8192` bytes, no YAML frontmatter) and `plugin/skills/key-manager/SKILL.md` (`name: key-manager`, non-empty `description`, `open_vault` / `request_unlock` / `key-manager` references).
+  - Strict `agy plugin validate plugin --strict` integration check (skipped only when `agy` is absent).
+  - `scripts/install_plugin.py` unit & CLI tests strictly inside `tmp_path` + `monkeypatch`: `validate_plugin_bundle` valid + failure cases, `install_plugin_link` (symlink/dry-run/idempotent/stale/collision/`force=True`/`copy=True`), `ensure_cli_symlink` (symlink/idempotent/stale/non-symlink guard/missing CLI), `migrate_mcp_config` (`dry_run=True`, `dry_run=False` with `.bak.*` exact bytes + `0o600` mode + sibling retention, absent/missing cases), and `main(["--dry-run", ...])` + live `main([...])`.
+
+### Decisions Made & Dead Ends
+- **Decision (Explicit `tmp_path` + `monkeypatch` isolation for `main()`):** Loaded `scripts/install_plugin.py` via `importlib.util.spec_from_file_location` and monkeypatched `HOME` and `install_plugin.__file__` in `test_main_dry_run_and_isolated_install` so both `--dry-run` and live `main()` exercise full symlink/migration flows without touching live `~/.gemini/`, `~/.local/bin/`, or `~/.key-manager/`.
+- **Dead ends:** None encountered.
+
+### Verification
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v && agy plugin validate plugin --strict`: `268 passed in 19.11s` (`18 passed` in `tests/test_plugin_manifest.py` + `250` existing tests), and `agy plugin validate plugin --strict` exited `0` (`✔ Validation passed`).

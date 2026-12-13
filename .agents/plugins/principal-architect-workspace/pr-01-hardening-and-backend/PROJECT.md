@@ -30,14 +30,14 @@ work_orders:
   complexity: standard
   status: COMPLETED
   attempts: 1
-  commit_sha: 16e65cbe144939ae440ef0f9edbd6248235dd31c
+  commit_sha: 6be4dfc06fcf579d65cd49af07f7f4fd92e20a67
 - id: WO-01.2
   slug: wo2-audit-log-and-ssh-lifecycle
   title: AuditLog Ring Buffer & SSH Lock/Unlock Lifecycle
   complexity: standard
   status: COMPLETED
   attempts: 1
-  commit_sha: 6be4dfc06fcf579d65cd49af07f7f4fd92e20a67
+  commit_sha: 42787cd9fb30194d5df3d0d8f46c96a481ddd36c
 - id: WO-01.3
   slug: wo3-mcp-app-backend
   title: MCP App Backend (ui_assets.py, ui:// Resources, open_vault, Upgraded request_unlock
@@ -45,14 +45,14 @@ work_orders:
   complexity: architect
   status: COMPLETED
   attempts: 1
-  commit_sha: 42787cd9fb30194d5df3d0d8f46c96a481ddd36c
+  commit_sha: f91b70b5eda371ab466ac493756d5fd45894151a
 - id: WO-01.4
   slug: wo4-packaging-and-venv-hygiene
   title: Packaging Config (pyproject.toml, .gitignore) & .venv Entrypoint Hygiene
   complexity: mechanical
   status: COMPLETED
   attempts: 1
-  commit_sha: f91b70b5eda371ab466ac493756d5fd45894151a
+  commit_sha: 2c2e1ef3d327e63db87c740630115b1b43aeb3ff
 ---
 
 # PR-01 — Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend

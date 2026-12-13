@@ -9,8 +9,15 @@ import { copyToClipboard, el } from "../shared/dom";
 import {
   OpenVaultPayloadSchema,
   type AddServiceInput,
+  type ChangeMasterPasswordInput,
   type ImportSecretInput,
   type ServiceSummary,
+  type SlotEnrollInput,
+  type SlotRevokeInput,
+  type VaultInitInput,
+  type VaultMigrateInput,
+  type VaultSecuritySummary,
+  type VaultSessionInput,
 } from "../shared/types";
 import { createAuditLogView } from "./audit-table";
 import {
@@ -20,12 +27,19 @@ import {
 } from "./cards";
 import { createVaultDialogs, type VaultDialogsController } from "./dialogs";
 import {
+  createVaultSecurityDialogs,
+  type VaultSecurityDialogsController,
+} from "./security-dialogs";
+import {
+  applyCardUnlockFailure,
   buildNotifyAgentMessage,
   buildPinContextText,
   createInitialVaultState,
   FILTER_PILLS,
   filterServices,
+  isServiceTapEligible,
   mergeVaultPayload,
+  resolveEffectiveTtl,
   resolveFilterInitialization,
   type DrawerKind,
   type FilterPill,
@@ -47,6 +61,9 @@ async function main(): Promise<void> {
     dialogHost = el("div", { id: "vault-dialogs" });
     document.body.appendChild(dialogHost);
   }
+  const serviceDialogHost = el("div", { id: "vault-service-dialogs" });
+  const securityDialogHost = el("div", { id: "vault-security-dialogs" });
+  dialogHost.replaceChildren(serviceDialogHost, securityDialogHost);
 
   let state: VaultState = createInitialVaultState();
   let receivedToolResult = false;
@@ -72,6 +89,16 @@ async function main(): Promise<void> {
     "0 / 0 unlocked",
   );
 
+  const securityBadge = el(
+    "span",
+    {
+      className: "badge",
+      hidden: true,
+      dataset: { securityBadge: "true" },
+    },
+    "",
+  );
+
   const loadingPill = el(
     "span",
     {
@@ -81,6 +108,16 @@ async function main(): Promise<void> {
     "Syncing...",
   );
 
+  const securityPrimaryBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm", hidden: true },
+    "Security & Slots",
+  );
+  const securitySecondaryBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm", hidden: true },
+    "Security & Slots",
+  );
   const refreshBtn = el(
     "button",
     { type: "button", className: "btn btn-sm" },
@@ -110,15 +147,49 @@ async function main(): Promise<void> {
       { className: "vault-title-group" },
       el("h1", { className: "vault-title" }, "Key Manager Vault"),
       unlockedBadge,
+      securityBadge,
       loadingPill,
     ),
     el(
       "div",
       { className: "vault-header-actions" },
+      securityPrimaryBtn,
+      securitySecondaryBtn,
       refreshBtn,
       addServiceBtn,
       openManifestBtn,
       lockAllBtn,
+    ),
+  );
+
+  const setupCalloutText = el("span", null, "");
+  const setupCalloutActionBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm btn-primary" },
+    "Set Up Vault v2",
+  );
+  const setupCalloutDismissBtn = el(
+    "button",
+    {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      ariaLabel: "Dismiss Vault v2 notice",
+    },
+    "Dismiss",
+  );
+  const setupCalloutEl = el(
+    "div",
+    {
+      className: "km-banner km-banner--warning vault-security-callout",
+      role: "status",
+      hidden: true,
+    },
+    setupCalloutText,
+    el(
+      "div",
+      { className: "vault-callout-actions" },
+      setupCalloutActionBtn,
+      setupCalloutDismissBtn,
     ),
   );
 
@@ -282,6 +353,7 @@ async function main(): Promise<void> {
     "div",
     { className: "vault-shell" },
     header,
+    setupCalloutEl,
     globalBannerEl,
     tabList,
     vaultPanel,
@@ -374,6 +446,18 @@ async function main(): Promise<void> {
     });
   }
 
+  function getEffectiveCardTtl(service: string): string {
+    const cardUi = state.cardStates[service];
+    const svc = state.services.find((s) => s.service === service);
+    if (cardUi) {
+      const ttlRes = resolveEffectiveTtl(cardUi.ttlPreset, cardUi.customTtl);
+      if (ttlRes.valid) {
+        return ttlRes.ttl;
+      }
+    }
+    return svc?.default_ttl || "4h";
+  }
+
   function getCapabilities(): VaultCapabilities {
     if (!state.isConnected) {
       return { canUpdateModelContext: false, canSendMessage: false };
@@ -429,10 +513,39 @@ async function main(): Promise<void> {
     return refreshInFlight;
   }
 
+  function summarizeV2SecurityBadge(sec: VaultSecuritySummary): string {
+    const touchIdCount = sec.slots.filter(
+      (s) => s.slot_type === "macos_touchid",
+    ).length;
+    const fido2Count = sec.slots.filter(
+      (s) => s.slot_type === "fido2_hmac",
+    ).length;
+    const winHelloCount = sec.slots.filter(
+      (s) => s.slot_type === "windows_hello",
+    ).length;
+
+    const parts: string[] = [];
+    if (touchIdCount > 0) {
+      parts.push("Touch ID");
+    }
+    if (winHelloCount > 0) {
+      parts.push("Windows Hello");
+    }
+    if (fido2Count === 1) {
+      parts.push("1 Key");
+    } else if (fido2Count > 1) {
+      parts.push(`${fido2Count} Keys`);
+    }
+    if (parts.length === 0) {
+      return "Vault v2 · Master Password";
+    }
+    return `Vault v2 · ${parts.join(" + ")}`;
+  }
+
   // -------------------------------------------------------------------------
   // Modal Dialogs
   // -------------------------------------------------------------------------
-  const dialogs: VaultDialogsController = createVaultDialogs(dialogHost, {
+  const dialogs: VaultDialogsController = createVaultDialogs(serviceDialogHost, {
     onAddService: async (payload: AddServiceInput) => {
       const res = await client.addService(payload);
       if (res.ok) {
@@ -482,14 +595,159 @@ async function main(): Promise<void> {
     },
   });
 
+  const securityDialogs: VaultSecurityDialogsController =
+    createVaultSecurityDialogs(securityDialogHost, {
+      onInitVault: async (payload: VaultInitInput) => {
+        const res = await client.initVault(payload);
+        if (res.ok) {
+          await refreshVaultState({ silent: true });
+          setGlobalBanner("success", "Vault v2 initialized successfully.");
+          announce("Vault v2 initialized");
+        }
+        return res;
+      },
+      onMigrateVault: async (payload: VaultMigrateInput) => {
+        const res = await client.migrateVault(payload);
+        if (res.ok) {
+          await refreshVaultState({ silent: true });
+          const count = res.migrated_services.length;
+          setGlobalBanner(
+            "success",
+            count > 0
+              ? `Migrated ${count} legacy v1 secret${count === 1 ? "" : "s"} to Vault v2.`
+              : "Vault upgraded to v2.",
+          );
+          announce("Vault migration completed");
+        }
+        return res;
+      },
+      onEnrollSlot: async (payload: SlotEnrollInput) => {
+        const res = await client.enrollSlot(payload);
+        if (res.ok) {
+          await refreshVaultState({ silent: true });
+        }
+        return res;
+      },
+      onRevokeSlot: async (payload: SlotRevokeInput) => {
+        const res = await client.revokeSlot(payload);
+        if (res.ok) {
+          await refreshVaultState({ silent: true });
+        }
+        return res;
+      },
+      onManageSession: async (payload: VaultSessionInput) => {
+        const res = await client.manageVaultSession(payload);
+        if (res.ok) {
+          await refreshVaultState({ silent: true });
+        }
+        return res;
+      },
+      onChangeMasterPassword: async (payload: ChangeMasterPasswordInput) => {
+        const res = await client.changeMasterPassword(payload);
+        if (res.ok) {
+          await refreshVaultState({ silent: true });
+        }
+        return res;
+      },
+    });
+
   // -------------------------------------------------------------------------
   // Render Coordinator
   // -------------------------------------------------------------------------
+  let securityPrimaryAction: "init" | "migrate" | "security" | "unseal" =
+    "security";
+
   function render(): void {
     // Header controls
     unlockedBadge.textContent = `${state.unlockedCount} / ${state.totalCount} unlocked`;
     unlockedBadge.className =
       state.unlockedCount > 0 ? "badge badge-unlocked" : "badge";
+
+    // Vault Security posture pill & header actions
+    const sec = state.vaultSecurity;
+    securityDialogs.syncSecurity(sec);
+    if (!sec) {
+      securityBadge.hidden = true;
+      securityPrimaryBtn.hidden = true;
+      securitySecondaryBtn.hidden = true;
+      setupCalloutEl.hidden = true;
+    } else if (sec.vault_version === "uninitialized") {
+      securityBadge.hidden = false;
+      securityBadge.className = "badge badge-warning";
+      securityBadge.textContent = "Vault v2 Not Set Up";
+      securityPrimaryBtn.hidden = false;
+      securityPrimaryBtn.className = "btn btn-sm btn-primary";
+      securityPrimaryBtn.textContent = "Set Up Vault v2";
+      securityPrimaryBtn.disabled = !state.isConnected;
+      securityPrimaryAction = "init";
+      securitySecondaryBtn.hidden = true;
+
+      setupCalloutEl.hidden = state.setupBannerDismissed;
+      setupCalloutText.textContent =
+        "Set up Vault v2 to unlock credentials with 1-tap Touch ID, FIDO2 security keys, or Windows Hello.";
+      setupCalloutActionBtn.textContent = "Set Up Vault v2";
+      setupCalloutActionBtn.disabled = !state.isConnected;
+    } else if (
+      sec.vault_version === "v1_legacy" ||
+      sec.legacy_v1_services.length > 0
+    ) {
+      const legacyCount = sec.legacy_v1_services.length;
+      securityBadge.hidden = false;
+      securityBadge.className = "badge badge-warning";
+      securityBadge.textContent =
+        legacyCount > 0
+          ? `Legacy v1 (${legacyCount} to migrate)`
+          : "Legacy v1 Vault";
+      securityPrimaryBtn.hidden = false;
+      securityPrimaryBtn.className = "btn btn-sm btn-primary";
+      securityPrimaryBtn.textContent = "Migrate to v2";
+      securityPrimaryBtn.disabled = !state.isConnected;
+      securityPrimaryAction = "migrate";
+
+      if (sec.vault_version === "v2") {
+        securitySecondaryBtn.hidden = false;
+        securitySecondaryBtn.textContent = "Security & Slots";
+        securitySecondaryBtn.disabled = !state.isConnected;
+      } else {
+        securitySecondaryBtn.hidden = true;
+      }
+
+      setupCalloutEl.hidden = state.setupBannerDismissed;
+      setupCalloutText.textContent =
+        legacyCount > 0
+          ? `${legacyCount} legacy v1 secret${legacyCount === 1 ? "" : "s"} can be migrated to Vault v2 for unified Master Password and 1-tap unlocks.`
+          : "Upgrade your legacy v1 vault to Vault v2 for unified Master Password and 1-tap unlocks.";
+      setupCalloutActionBtn.textContent = "Migrate to v2";
+      setupCalloutActionBtn.disabled = !state.isConnected;
+    } else {
+      // Vault v2 with no remaining legacy v1 services
+      const isSealed =
+        sec.session_mode === "password_session_plus_tap" &&
+        !sec.session_unsealed;
+      securityBadge.hidden = false;
+      if (isSealed) {
+        securityBadge.className = "badge badge-warning";
+        securityBadge.textContent = "Session Sealed";
+        securityPrimaryBtn.hidden = false;
+        securityPrimaryBtn.className = "btn btn-sm btn-primary";
+        securityPrimaryBtn.textContent = "Unseal";
+        securityPrimaryBtn.disabled = !state.isConnected;
+        securityPrimaryAction = "unseal";
+        securitySecondaryBtn.hidden = false;
+        securitySecondaryBtn.textContent = "Security & Slots";
+        securitySecondaryBtn.disabled = !state.isConnected;
+      } else {
+        securityBadge.className = "badge badge-success";
+        securityBadge.textContent = summarizeV2SecurityBadge(sec);
+        securityPrimaryBtn.hidden = false;
+        securityPrimaryBtn.className = "btn btn-sm";
+        securityPrimaryBtn.textContent = "Security & Slots";
+        securityPrimaryBtn.disabled = !state.isConnected;
+        securityPrimaryAction = "security";
+        securitySecondaryBtn.hidden = true;
+      }
+      setupCalloutEl.hidden = true;
+    }
 
     loadingPill.hidden = !state.isLoading;
     refreshBtn.disabled = state.isLoading || !state.isConnected;
@@ -557,6 +815,13 @@ async function main(): Promise<void> {
         onToggleDrawer: (service, kind: DrawerKind) => {
           const prev = state.cardStates[service];
           if (!prev) return;
+          const svc = state.services.find((s) => s.service === service);
+          const nextAuthMode =
+            kind !== null
+              ? "password"
+              : svc && isServiceTapEligible(svc, state.vaultSecurity)
+                ? "tap"
+                : prev.authMode;
           state = {
             ...state,
             cardStates: {
@@ -564,12 +829,14 @@ async function main(): Promise<void> {
               [service]: {
                 ...prev,
                 openDrawer: kind,
+                authMode: nextAuthMode,
                 inlineError: kind === null ? null : prev.inlineError,
               },
             },
           };
           render();
         },
+        getLiveCardTtl: (service) => getEffectiveCardTtl(service),
         onTtlSelectionChanged: (service, ttlPreset, customTtl) => {
           const prev = state.cardStates[service];
           if (!prev) return;
@@ -588,13 +855,22 @@ async function main(): Promise<void> {
             ...state,
             cardStates: {
               ...state.cardStates,
-              [service]: { ...prev, busy: true, inlineError: null },
+              [service]: {
+                ...prev,
+                busy: true,
+                busyAction: "password",
+                inlineError: null,
+              },
             },
           };
           render();
 
           try {
-            const res = await client.unlockService(service, password, ttl);
+            const res = await client.unlockService(service, {
+              password,
+              ttl,
+              authMethod: "password",
+            });
             const curr = state.cardStates[service] ?? prev;
 
             if (res.ok) {
@@ -606,6 +882,10 @@ async function main(): Promise<void> {
               ).length;
               const nextZero = { ...state.zeroCrossRefreshed };
               delete nextZero[service];
+              const canTap = isServiceTapEligible(
+                res.entry,
+                state.vaultSecurity,
+              );
 
               state = {
                 ...state,
@@ -617,7 +897,9 @@ async function main(): Promise<void> {
                   [service]: {
                     ...curr,
                     busy: false,
+                    busyAction: null,
                     openDrawer: null,
+                    authMode: canTap ? "tap" : "password",
                     inlineError: null,
                     cooldownUntilMs: null,
                   },
@@ -630,21 +912,13 @@ async function main(): Promise<void> {
               );
               void refreshVaultState({ silent: true });
             } else {
-              const retryAfter =
-                res.retry_after_seconds !== undefined &&
-                res.retry_after_seconds > 0
-                  ? Date.now() + res.retry_after_seconds * 1000
-                  : null;
               state = {
                 ...state,
                 cardStates: {
                   ...state.cardStates,
-                  [service]: {
-                    ...curr,
-                    busy: false,
-                    inlineError: res.error,
-                    cooldownUntilMs: retryAfter,
-                  },
+                  [service]: applyCardUnlockFailure(curr, res.error, {
+                    retryAfterSeconds: res.retry_after_seconds,
+                  }),
                 },
               };
               render();
@@ -655,12 +929,111 @@ async function main(): Promise<void> {
               ...state,
               cardStates: {
                 ...state.cardStates,
-                [service]: {
-                  ...curr,
-                  busy: false,
-                  inlineError:
-                    err instanceof Error ? err.message : String(err),
+                [service]: applyCardUnlockFailure(
+                  curr,
+                  err instanceof Error ? err.message : String(err),
+                ),
+              },
+            };
+            render();
+          }
+        },
+        onSubmitTapUnlock: async (service, ttl, slotId, mode) => {
+          const prev = state.cardStates[service];
+          if (!prev) return;
+          state = {
+            ...state,
+            cardStates: {
+              ...state.cardStates,
+              [service]: {
+                ...prev,
+                busy: true,
+                busyAction: "tap",
+                inlineError: null,
+              },
+            },
+          };
+          render();
+
+          try {
+            const res = await client.unlockService(service, {
+              ttl,
+              authMethod: "tap",
+              slotId,
+            });
+            const curr = state.cardStates[service] ?? prev;
+
+            if (res.ok) {
+              const nextServices = state.services.map((s) =>
+                s.service === service ? res.entry : s,
+              );
+              const unlockedCount = nextServices.filter(
+                (s) => s.status === "unlocked",
+              ).length;
+              const nextZero = { ...state.zeroCrossRefreshed };
+              delete nextZero[service];
+              const canTap = isServiceTapEligible(
+                res.entry,
+                state.vaultSecurity,
+              );
+
+              state = {
+                ...state,
+                services: nextServices,
+                unlockedCount,
+                zeroCrossRefreshed: nextZero,
+                cardStates: {
+                  ...state.cardStates,
+                  [service]: {
+                    ...curr,
+                    busy: false,
+                    busyAction: null,
+                    openDrawer: null,
+                    authMode: canTap ? "tap" : "password",
+                    inlineError: null,
+                    cooldownUntilMs: null,
+                  },
                 },
+              };
+              render();
+              setTransientCardFeedback(
+                service,
+                mode === "extend" ? `Extended TTL (${ttl}).` : `Unlocked (${ttl}).`,
+              );
+              void refreshVaultState({ silent: true });
+            } else {
+              const nextVaultSecurity =
+                res.session_sealed && state.vaultSecurity
+                  ? { ...state.vaultSecurity, session_unsealed: false }
+                  : state.vaultSecurity;
+              state = {
+                ...state,
+                vaultSecurity: nextVaultSecurity,
+                cardStates: {
+                  ...state.cardStates,
+                  [service]: applyCardUnlockFailure(curr, res.error, {
+                    retryAfterSeconds: res.retry_after_seconds,
+                    fromTap: true,
+                    drawerMode: mode,
+                  }),
+                },
+              };
+              render();
+              if (res.session_sealed) {
+                void refreshVaultState({ silent: true });
+              }
+            }
+          } catch (err) {
+            const curr = state.cardStates[service] ?? prev;
+            state = {
+              ...state,
+              cardStates: {
+                ...state.cardStates,
+                [service]: applyCardUnlockFailure(
+                  curr,
+                  err instanceof Error ? err.message : String(err),
+                  { fromTap: true, drawerMode: mode },
+                ),
               },
             };
             render();
@@ -673,7 +1046,12 @@ async function main(): Promise<void> {
             ...state,
             cardStates: {
               ...state.cardStates,
-              [service]: { ...prev, busy: true, inlineError: null },
+              [service]: {
+                ...prev,
+                busy: true,
+                busyAction: "lock",
+                inlineError: null,
+              },
             },
           };
           render();
@@ -688,6 +1066,7 @@ async function main(): Promise<void> {
                 [service]: {
                   ...curr,
                   busy: false,
+                  busyAction: null,
                   openDrawer: null,
                   inlineError: res.ok ? null : res.error,
                 },
@@ -705,7 +1084,7 @@ async function main(): Promise<void> {
               ...state,
               cardStates: {
                 ...state.cardStates,
-                [service]: { ...curr, busy: false },
+                [service]: { ...curr, busy: false, busyAction: null },
               },
             };
             setGlobalBanner(
@@ -715,10 +1094,13 @@ async function main(): Promise<void> {
           }
         },
         onOpenImportDialog: (svc: ServiceSummary) => {
-          dialogs.openImportDialog(svc);
+          dialogs.openImportDialog(svc, state.vaultSecurity);
         },
         onOpenDeleteDialog: (svc: ServiceSummary) => {
           dialogs.openDeleteDialog(svc);
+        },
+        onOpenMigrateDialog: () => {
+          securityDialogs.openSetupWizard(state.vaultSecurity, "migrate");
         },
         onCopyCommand: async (service, command, label) => {
           const copied = await copyToClipboard(command);
@@ -760,7 +1142,7 @@ async function main(): Promise<void> {
           render();
         },
         onOpenAddDialog: () => {
-          dialogs.openAddDialog();
+          dialogs.openAddDialog(state.vaultSecurity);
         },
       },
       Date.now(),
@@ -816,12 +1198,39 @@ async function main(): Promise<void> {
     });
   }
 
+  securityPrimaryBtn.addEventListener("click", () => {
+    if (securityPrimaryAction === "init") {
+      securityDialogs.openSetupWizard(state.vaultSecurity, "init");
+    } else if (securityPrimaryAction === "migrate") {
+      securityDialogs.openSetupWizard(state.vaultSecurity, "migrate");
+    } else {
+      securityDialogs.openSecuritySlotsDialog(state.vaultSecurity);
+    }
+  });
+
+  securitySecondaryBtn.addEventListener("click", () => {
+    securityDialogs.openSecuritySlotsDialog(state.vaultSecurity);
+  });
+
+  setupCalloutActionBtn.addEventListener("click", () => {
+    if (securityPrimaryAction === "migrate") {
+      securityDialogs.openSetupWizard(state.vaultSecurity, "migrate");
+    } else {
+      securityDialogs.openSetupWizard(state.vaultSecurity, "init");
+    }
+  });
+
+  setupCalloutDismissBtn.addEventListener("click", () => {
+    state = { ...state, setupBannerDismissed: true };
+    render();
+  });
+
   refreshBtn.addEventListener("click", () => {
     void refreshVaultState();
   });
 
   addServiceBtn.addEventListener("click", () => {
-    dialogs.openAddDialog();
+    dialogs.openAddDialog(state.vaultSecurity);
   });
 
   openManifestBtn.addEventListener("click", async () => {
@@ -931,13 +1340,11 @@ async function main(): Promise<void> {
           return;
         }
 
-        let raw: unknown = result.structuredContent;
-        if (raw === undefined || raw === null) {
-          try {
-            raw = extractToolPayload(result as ToolResultLike);
-          } catch {
-            raw = null;
-          }
+        let raw: unknown = null;
+        try {
+          raw = extractToolPayload(result as ToolResultLike);
+        } catch {
+          raw = null;
         }
 
         const parsed = OpenVaultPayloadSchema.safeParse(raw);

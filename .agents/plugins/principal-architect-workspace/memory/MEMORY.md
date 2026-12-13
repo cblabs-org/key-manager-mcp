@@ -1,28 +1,28 @@
 # Principal Architect Memory
 
-<!-- Last updated: 2026-12-06 -->
+<!-- Last updated: 2026-12-10 -->
 <!-- memory_mode: builtin -->
 
 ## Active Programs
 
 | Program | Plan | Status |
 |---|---|---|
-| `prog-mcp-apps` | [PROGRAM.md](../programme-mcp-apps/PROGRAM.md) | `ACTIVE` (Chartered PR-01..PR-03) |
+| `prog-vault-v2-system-auth` | [PROGRAM.md](../programme-vault-v2-system-auth/PROGRAM.md) | `COMPLETED` |
 
 ## Active Projects
 
 | Project | Status | Modules | Context |
 |---|---|---|---|
-| `PR-01` (`pr-01-hardening-and-backend`) | `PLANNED` | `key_manager/**`, `tests/**`, `pyproject.toml`, `.gitignore` | Security hardening, AuditLog, SSH lock/unlock, MCP App backend (`WO-01.1`–`WO-01.4`) |
-| `PR-02` (`pr-02-mcp-app-ui`) | `PLANNED` | `ui/**`, `key_manager/ui_dist/**`, `key_manager/ui_assets.py`, `tests/**`, `pyproject.toml`, `.gitignore` | Single-file Vite UI bundles `vault.html` & `unlock-card.html` (`WO-02.1`–`WO-02.4`) |
-| `PR-03` (`pr-03-antigravity-plugin`) | `PLANNED` | `plugin/**`, `scripts/**`, `README.md`, `tests/test_plugin_manifest.py` | Antigravity plugin bundle, installer/migration script, docs (`WO-03.1`–`WO-03.3`) |
 
 ## Recently Completed (last 5)
 
 | Project | Completed | Modules | Key Outcome |
 |---|---|---|---|
-| [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | 2026-12-06 | ui/**, key_manager/ui_dist/**, key_manager/ui_assets.py, tests/**, pyproject.toml, .gitignore | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) |
-| [pr-01-hardening-and-backend](../pr-01-hardening-and-backend/PROJECT.md) | 2026-12-06 | key_manager/**, tests/**, pyproject.toml, .gitignore | Core Security Hardening, Audit Log, SSH Lock/Unlock & MCP App Backend |
+| [pr-09-one-click-unlock-ux](../pr-09-one-click-unlock-ux/PROJECT.md) | 2026-12-10 | ui/**, key_manager/ui_dist/**, tests/test_ui_assets.py | One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix) |
+| [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | 2026-12-07 | ui/**, key_manager/ui_dist/**, key_manager/cli.py, key_manager/server.py, plugin/**, scripts/**, README.md, tests/** | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs |
+| [pr-07-fido2-and-windows-hello](../pr-07-fido2-and-windows-hello/PROJECT.md) | 2026-12-07 | key_manager/**, tests/**, pyproject.toml, uv.lock | FIDO2 Hardware Key (hmac-secret for Titan/YubiKey) & Windows Hello Unlock Providers |
+| [pr-06-macos-touchid-keychain](../pr-06-macos-touchid-keychain/PROJECT.md) | 2026-12-07 | key_manager/**, native/macos/**, scripts/**, tests/**, pyproject.toml, .gitignore | macOS Touch ID + Keychain Split-Key Unlock & Sleep Lifecycle Provider |
+| [pr-05-vault-v2-core-and-hardening](../pr-05-vault-v2-core-and-hardening/PROJECT.md) | 2026-12-07 | key_manager/**, tests/**, pyproject.toml, .gitignore | Vault v2 Envelope Core, Policy Pinning, Private SSH Agent & Cross-Platform Base |
 
 ## Older Projects
 

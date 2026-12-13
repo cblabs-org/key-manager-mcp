@@ -10,17 +10,34 @@ import { z } from "zod";
 import {
   KmAppLockPayloadSchema,
   KmAppMutatePayloadSchema,
+  KmAppPasswordChangePayloadSchema,
   KmAppRemovePayloadSchema,
+  KmAppSlotMutatePayloadSchema,
   KmAppStatePayloadSchema,
   KmAppUnlockPayloadSchema,
+  KmAppVaultInitPayloadSchema,
+  KmAppVaultMigratePayloadSchema,
+  KmAppVaultSessionPayloadSchema,
   type AddServiceInput,
+  type ChangeMasterPasswordInput,
   type ImportSecretInput,
   type KmAppLockPayload,
   type KmAppMutatePayload,
+  type KmAppPasswordChangePayload,
   type KmAppRemovePayload,
+  type KmAppSlotMutatePayload,
   type KmAppStatePayload,
   type KmAppUnlockPayload,
+  type KmAppVaultInitPayload,
+  type KmAppVaultMigratePayload,
+  type KmAppVaultSessionPayload,
   type LockServiceInput,
+  type SlotEnrollInput,
+  type SlotRevokeInput,
+  type UnlockServiceOptions,
+  type VaultInitInput,
+  type VaultMigrateInput,
+  type VaultSessionInput,
 } from "./types";
 
 export type ToolInputParams = Parameters<NonNullable<App["ontoolinput"]>>[0];
@@ -75,7 +92,22 @@ export function extractToolPayload(result: ToolResultLike): unknown {
     result.structuredContent !== undefined &&
     result.structuredContent !== null
   ) {
-    return result.structuredContent;
+    const sc = result.structuredContent;
+    if (!Array.isArray(sc) && typeof sc === "object") {
+      const keys = Object.keys(sc);
+      if (
+        keys.length === 1 &&
+        keys[0] === "result" &&
+        typeof (sc as { result?: unknown }).result === "string"
+      ) {
+        try {
+          return JSON.parse((sc as { result: string }).result);
+        } catch {
+          return sc;
+        }
+      }
+    }
+    return sc;
   }
 
   const textBlocks = (result.content ?? [])
@@ -298,12 +330,38 @@ export class KeyManagerAppClient {
 
   async unlockService(
     service: string,
+    options?: UnlockServiceOptions,
+  ): Promise<KmAppUnlockPayload>;
+  async unlockService(
+    service: string,
     password: string,
-    ttl = "4h",
+    ttl?: string,
+  ): Promise<KmAppUnlockPayload>;
+  async unlockService(
+    service: string,
+    passwordOrOptions?: string | UnlockServiceOptions,
+    ttl?: string,
   ): Promise<KmAppUnlockPayload> {
+    if (typeof passwordOrOptions === "string") {
+      return this.callMutationTool(
+        "km_app_unlock",
+        { service, password: passwordOrOptions, ttl: ttl ?? "4h" },
+        KmAppUnlockPayloadSchema,
+      );
+    }
+    const opts = passwordOrOptions ?? {};
+    const args: Record<string, unknown> = {
+      service,
+      password: opts.password ?? "",
+      ttl: opts.ttl ?? "4h",
+      auth_method: opts.authMethod ?? "auto",
+    };
+    if (opts.slotId) {
+      args.slot_id = opts.slotId;
+    }
     return this.callMutationTool(
       "km_app_unlock",
-      { service, password, ttl },
+      args,
       KmAppUnlockPayloadSchema,
     );
   }
@@ -341,6 +399,31 @@ export class KeyManagerAppClient {
     if (input.vault_password !== undefined && input.vault_password !== "") {
       args.vault_password = input.vault_password;
     }
+    if (input.auth_method !== undefined) {
+      args.auth_method = input.auth_method;
+    }
+    if (
+      input.slot_id !== undefined &&
+      input.slot_id !== null &&
+      input.slot_id !== ""
+    ) {
+      args.slot_id = input.slot_id;
+    }
+    if (input.allowed_commands !== undefined) {
+      args.allowed_commands = input.allowed_commands;
+    }
+    if (input.allow_shell !== undefined) {
+      args.allow_shell = input.allow_shell;
+    }
+    if (input.lock_on_sleep !== undefined) {
+      args.lock_on_sleep = input.lock_on_sleep;
+    }
+    if (input.confirm_each_use !== undefined) {
+      args.confirm_each_use = input.confirm_each_use;
+    }
+    if (input.ssh_managed_in_vault !== undefined) {
+      args.ssh_managed_in_vault = input.ssh_managed_in_vault;
+    }
 
     return this.callMutationTool(
       "km_app_add_service",
@@ -350,15 +433,26 @@ export class KeyManagerAppClient {
   }
 
   async importSecret(input: ImportSecretInput): Promise<KmAppMutatePayload> {
+    const args: Record<string, unknown> = {
+      service: input.service,
+      secret_value: input.secret_value,
+      vault_password: input.vault_password ?? "",
+      unlock_immediately: Boolean(input.unlock_immediately),
+      ttl: input.ttl ?? "4h",
+    };
+    if (input.auth_method !== undefined) {
+      args.auth_method = input.auth_method;
+    }
+    if (
+      input.slot_id !== undefined &&
+      input.slot_id !== null &&
+      input.slot_id !== ""
+    ) {
+      args.slot_id = input.slot_id;
+    }
     return this.callMutationTool(
       "km_app_import_secret",
-      {
-        service: input.service,
-        secret_value: input.secret_value,
-        vault_password: input.vault_password,
-        unlock_immediately: Boolean(input.unlock_immediately),
-        ttl: input.ttl ?? "4h",
-      },
+      args,
       KmAppMutatePayloadSchema,
     );
   }
@@ -374,6 +468,121 @@ export class KeyManagerAppClient {
         delete_vault_file: deleteVaultFile,
       },
       KmAppRemovePayloadSchema,
+    );
+  }
+
+  async initVault(input: VaultInitInput): Promise<KmAppVaultInitPayload> {
+    const args: Record<string, unknown> = {
+      master_password: input.master_password,
+    };
+    if (input.enroll_slot_type !== undefined && input.enroll_slot_type !== null) {
+      args.enroll_slot_type = input.enroll_slot_type;
+    }
+    if (input.slot_label !== undefined) {
+      args.slot_label = input.slot_label;
+    }
+    if (input.session_mode !== undefined) {
+      args.session_mode = input.session_mode;
+    }
+    if (input.auto_lock_on_system_sleep !== undefined) {
+      args.auto_lock_on_system_sleep = input.auto_lock_on_system_sleep;
+    }
+    return this.callMutationTool(
+      "km_app_vault_init",
+      args,
+      KmAppVaultInitPayloadSchema,
+    );
+  }
+
+  async migrateVault(
+    input: VaultMigrateInput,
+  ): Promise<KmAppVaultMigratePayload> {
+    const args: Record<string, unknown> = {
+      master_password: input.master_password,
+    };
+    if (input.default_v1_password !== undefined) {
+      args.default_v1_password = input.default_v1_password;
+    }
+    if (input.per_service_passwords !== undefined) {
+      args.per_service_passwords = input.per_service_passwords;
+    }
+    if (input.enroll_slot_type !== undefined && input.enroll_slot_type !== null) {
+      args.enroll_slot_type = input.enroll_slot_type;
+    }
+    if (input.slot_label !== undefined) {
+      args.slot_label = input.slot_label;
+    }
+    if (input.session_mode !== undefined) {
+      args.session_mode = input.session_mode;
+    }
+    return this.callMutationTool(
+      "km_app_vault_migrate",
+      args,
+      KmAppVaultMigratePayloadSchema,
+    );
+  }
+
+  async manageVaultSession(
+    input: VaultSessionInput,
+  ): Promise<KmAppVaultSessionPayload> {
+    const args: Record<string, unknown> = {
+      action: input.action,
+    };
+    if (input.master_password !== undefined) {
+      args.master_password = input.master_password;
+    }
+    if (input.ttl !== undefined) {
+      args.ttl = input.ttl;
+    }
+    if (input.session_mode !== undefined) {
+      args.session_mode = input.session_mode;
+    }
+    return this.callMutationTool(
+      "km_app_vault_session",
+      args,
+      KmAppVaultSessionPayloadSchema,
+    );
+  }
+
+  async enrollSlot(input: SlotEnrollInput): Promise<KmAppSlotMutatePayload> {
+    const args: Record<string, unknown> = {
+      slot_type: input.slot_type,
+      master_password: input.master_password,
+    };
+    if (input.label !== undefined) {
+      args.label = input.label;
+    }
+    if (input.session_mode !== undefined) {
+      args.session_mode = input.session_mode;
+    }
+    return this.callMutationTool(
+      "km_app_slot_enroll",
+      args,
+      KmAppSlotMutatePayloadSchema,
+    );
+  }
+
+  async revokeSlot(input: SlotRevokeInput): Promise<KmAppSlotMutatePayload> {
+    return this.callMutationTool(
+      "km_app_slot_revoke",
+      {
+        slot_id: input.slot_id,
+        master_password: input.master_password,
+      },
+      KmAppSlotMutatePayloadSchema,
+    );
+  }
+
+  async changeMasterPassword(
+    input: ChangeMasterPasswordInput,
+  ): Promise<KmAppPasswordChangePayload> {
+    return this.callMutationTool(
+      "km_app_change_master_password",
+      {
+        current_password: input.current_password,
+        new_password: input.new_password,
+      },
+      KmAppPasswordChangePayloadSchema,
     );
   }
 

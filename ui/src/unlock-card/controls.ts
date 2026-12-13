@@ -1,6 +1,10 @@
 import { copyToClipboard, el } from "../shared/dom";
 import { TTL_PRESETS } from "../shared/ttl";
-import type { ServiceSummary } from "../shared/types";
+import type {
+  KeySlotSummary,
+  ServiceSummary,
+  VaultSecuritySummary,
+} from "../shared/types";
 
 export interface FieldValidationHandle {
   setInvalid: (message: string | null) => void;
@@ -378,6 +382,120 @@ export function createTtlField(options: {
     }),
     setInvalid,
   };
+}
+
+export interface SlotSelectHandle {
+  container: HTMLElement;
+  select: HTMLSelectElement;
+  getSelectedSlotId: () => string;
+}
+
+function formatSlotOptionLabel(slot: KeySlotSummary): string {
+  const trimmed = slot.label.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  if (slot.slot_type === "macos_touchid") {
+    return "Mac Touch ID";
+  }
+  if (slot.slot_type === "windows_hello") {
+    return "Windows Hello";
+  }
+  if (slot.slot_type === "fido2_hmac") {
+    return "FIDO2 Security Key";
+  }
+  return slot.slot_id;
+}
+
+/**
+ * Create a compact Unlock Method `<select>` for choosing among 2+ available
+ * biometric / FIDO2 tap slots.
+ */
+export function createSlotSelectField(options: {
+  id: string;
+  slots: KeySlotSummary[];
+  selectedSlotId: string | null;
+  disabled?: boolean;
+  onChange?: (slotId: string) => void;
+}): SlotSelectHandle {
+  const activeId =
+    options.slots.find((s) => s.slot_id === options.selectedSlotId)?.slot_id ??
+    options.slots[0]?.slot_id ??
+    "";
+
+  const select = el(
+    "select",
+    {
+      id: options.id,
+      name: "slot_id",
+      className: "km-select uc-slot-select",
+      ariaLabel: "Unlock method",
+      disabled: Boolean(options.disabled),
+    },
+    ...options.slots.map((slot) =>
+      el(
+        "option",
+        { value: slot.slot_id, selected: slot.slot_id === activeId },
+        formatSlotOptionLabel(slot),
+      ),
+    ),
+  );
+  select.value = activeId;
+
+  select.addEventListener("change", () => {
+    options.onChange?.(select.value);
+  });
+
+  const container = el(
+    "div",
+    { className: "km-field uc-field uc-slot-field" },
+    el("label", { className: "km-label", htmlFor: options.id }, "Unlock Method"),
+    select,
+  );
+
+  return {
+    container,
+    select,
+    getSelectedSlotId: () => select.value,
+  };
+}
+
+/**
+ * Render a live status pill while waiting for Touch ID / FIDO2 / Windows Hello presence.
+ */
+export function createTapStatusPill(message: string): HTMLElement {
+  return el(
+    "div",
+    { className: "uc-tap-status", role: "status", ariaLive: "polite" },
+    el("span", { className: "uc-tap-dot", ariaHidden: "true" }),
+    el("span", null, message),
+  );
+}
+
+/**
+ * Render a compact non-blocking tip when the vault is uninitialized or legacy v1.
+ */
+export function createV2UpgradeTip(
+  vaultSecurity: VaultSecuritySummary | null,
+): HTMLElement | null {
+  if (
+    !vaultSecurity ||
+    (vaultSecurity.vault_version !== "uninitialized" &&
+      vaultSecurity.vault_version !== "v1_legacy")
+  ) {
+    return null;
+  }
+  return el(
+    "p",
+    { className: "km-hint uc-v2-tip" },
+    "Tip: 1-tap Touch ID / FIDO2 Vault v2 setup is available in ",
+    el("strong", null, "Key Manager Vault"),
+    " (",
+    el("code", { className: "uc-code" }, "open_vault"),
+    ") or ",
+    el("code", { className: "uc-code" }, "key-manager init"),
+    ".",
+  );
 }
 
 /** Render compact header with `<h1>`, type badge, status badge, and optional description. */

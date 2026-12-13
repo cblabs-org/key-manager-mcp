@@ -315,6 +315,22 @@
   gap: 6px;
 }
 
+.vault-try-another-btn {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.vault-try-another-btn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.vault-try-another-btn[aria-expanded="true"] {
+  color: var(--color-text-primary);
+  background: var(--color-background-tertiary);
+}
+
 .vault-card-aux-actions {
   display: flex;
   flex-wrap: wrap;
@@ -339,6 +355,21 @@
   margin: 0;
   font-size: 13px;
   font-weight: 600;
+}
+
+.vault-alt-tap-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--color-border-secondary);
+}
+
+.vault-alt-tap-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .vault-drawer-actions {
@@ -617,6 +648,232 @@
   gap: 10px;
 }
 
+/* Vault v2 Callout Banner & Policy Pills */
+.vault-security-callout {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.vault-callout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.vault-policy-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Tap Encryption Box */
+.vault-tap-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--km-radius-md);
+  border: 1px solid var(--color-border-info);
+  background: var(--color-background-info);
+}
+
+.vault-tap-box[hidden] {
+  display: none;
+}
+
+/* Accessible Disclosure (<details> / <summary>) */
+.vault-disclosure {
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--km-radius-md);
+  background: var(--color-background-secondary);
+}
+
+.vault-disclosure > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.vault-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.vault-disclosure > summary::before {
+  content: "";
+  inline-size: 0;
+  block-size: 0;
+  border-block: 5px solid transparent;
+  border-inline-start: 6px solid currentColor;
+  flex-shrink: 0;
+  transform-origin: center;
+  rotate: 0deg;
+}
+
+.vault-disclosure[open] > summary::before {
+  rotate: 90deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vault-disclosure > summary::before {
+    transition: rotate 0.18s ease;
+  }
+}
+
+.vault-disclosure-body {
+  padding: 0 12px 12px;
+  border-block-start: 1px solid var(--color-border-secondary);
+  padding-block-start: 12px;
+}
+
+/* Radio Cards (Session Mode Selection) */
+.vault-radio-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vault-radio-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 2px solid var(--color-border-secondary);
+  border-radius: var(--km-radius-md);
+  background: var(--color-background-secondary);
+  cursor: pointer;
+}
+
+.vault-radio-card:has(> input:checked) {
+  border-color: var(--color-ring-primary);
+  background: var(--color-background-info);
+}
+
+.vault-radio-card input {
+  margin: 3px 0 0;
+  flex-shrink: 0;
+  accent-color: var(--color-ring-primary);
+}
+
+.vault-radio-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.vault-radio-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+/* Security & Key Slots Dialog Sections */
+.vault-security-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-block-end: 14px;
+  border-block-end: 1px solid var(--color-border-secondary);
+}
+
+.vault-section-heading {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.vault-slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.vault-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--km-radius-md);
+  background: var(--color-background-secondary);
+}
+
+.vault-slot-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vault-slot-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.vault-slot-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.vault-slot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.vault-slot-meta {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.vault-slot-revoke-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-block-start: 4px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--color-border-secondary);
+}
+
+.vault-provider-unavailable-list {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.vault-provider-unavailable-list[hidden] {
+  display: none;
+}
+
+.vault-session-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 @media (max-width: 440px) {
   .km-app--vault {
     padding: 12px;
@@ -624,6 +881,13 @@
 
   .vault-type-options {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (pointer: coarse) {
+  .vault-try-another-btn,
+  .vault-alt-tap-buttons .btn {
+    min-block-size: 40px;
   }
 }
 
@@ -638,6 +902,22 @@
 
   .vault-card[data-focused="true"] {
     outline: 2px solid Highlight;
+  }
+
+  .vault-radio-card:has(> input:checked) {
+    outline: 2px solid Highlight;
+  }
+
+  .vault-try-another-btn {
+    border: 1px solid ButtonBorder;
+  }
+
+  .vault-try-another-btn[aria-expanded="true"] {
+    outline: 2px solid Highlight;
+  }
+
+  .vault-alt-tap-section {
+    border-block-start-color: CanvasText;
   }
 }
 
