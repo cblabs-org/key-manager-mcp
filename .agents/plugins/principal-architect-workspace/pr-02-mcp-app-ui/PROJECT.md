@@ -24,38 +24,39 @@ charter:
     -m pytest -v
   charter_locked: true
   charter_hash: d67a165a8518e48c59bc643d1345aa6fa6bc35e74a7e297c9e1d4a8c88842e2c
-status: PLANNED
-approved_at: null
-github_pr: null
+status: GRADUATED
+approved_at: '2026-12-06T21:10:12.878754Z'
+github_pr: 2
 work_orders:
 - id: WO-02.1
   slug: wo1-ui-scaffold-and-shared-sdk
   title: Scaffold Vite Single-File UI Build, Shared SDK Wrapper, Theme & TTL Helpers
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: 91174a6bafe018b5512639d8fc2f6e8a7b25623f
 - id: WO-02.2
   slug: wo2-vault-console-app
   title: Implement Full Vault Console MCP App (ui://key-manager/vault.html)
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: d0d1a18f8ab2c8b022290ab06cd8dc5b2e127a47
 - id: WO-02.3
   slug: wo3-unlock-card-app
   title: Implement Inline Chat Unlock Card MCP App (ui://key-manager/unlock-card.html)
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: 89a01dca989f5a6f415f312928b5384a0c59b737
 - id: WO-02.4
   slug: wo4-ui-assets-packaging-and-tests
-  title: Finalize UI Asset Loader, Package Data Config, and Bundle/CSP Verification Tests
+  title: Finalize UI Asset Loader, Package Data Config, and Bundle/CSP Verification
+    Tests
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 1
+  commit_sha: c6e0698ca8b25f160616de3514ce6a7147586576
 ---
 
 # PR-02 — Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card)
@@ -115,3 +116,18 @@ PR-02 is decomposed into four sequential single-writer Work Orders executed stri
 - **One-Way Secret Flow & Password-Required TTL Extension:** Password and secret inputs live only in transient DOM state, are cleared immediately upon submission, and extending an already-unlocked service always re-invokes `km_app_unlock` with password re-entry.
 
 ## 4. Outcome & Session Log
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-02` / `pr-02-mcp-app-ui` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-06
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`6c8c0a886b06`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-02.1 | COMPLETED | 1 | `1e9dfe56932a` |
+| WO-02.2 | COMPLETED | 1 | `91174a6bafe0` |
+| WO-02.3 | COMPLETED | 1 | `d0d1a18f8ab2` |
+| WO-02.4 | COMPLETED | 1 | `89a01dca989f` |
+<!-- pa:graduation-summary end -->

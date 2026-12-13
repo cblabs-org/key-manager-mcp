@@ -15,11 +15,13 @@ from pathlib import Path
 
 import pytest
 
+from key_manager.manifest import PinnedPolicy
 from key_manager.store import (
     AuditEvent,
     AuditLog,
     DEFAULT_SOCKET_TIMEOUT,
     MAX_MESSAGE_BYTES,
+    MUTATING_IPC_ACTIONS,
     CredentialStore,
     CredentialEntry,
     SocketServer,
@@ -573,3 +575,255 @@ class TestAuditLogAndSanitizers:
             t.join()
 
         assert len(log.recent(limit=200)) == 100
+
+
+class TestZeroableMemoryAndPolicyStore:
+    """Tests for zeroable bytearray buffers, PinnedPolicy retention, and sleep unloading."""
+
+    def test_secret_buffer_zeroed_on_unload_unload_all_and_overwrite(self):
+        store = CredentialStore()
+        e1 = store.load("svc1", b"super-secret-1", 3600)
+        buf1 = e1.secret_buffer
+        assert isinstance(buf1, bytearray)
+        assert e1.value == b"super-secret-1"
+        assert "super-secret-1" not in repr(e1)
+
+        # Overwrite wipes old buffer
+        e2 = store.load("svc1", b"super-secret-2", 3600)
+        buf2 = e2.secret_buffer
+        assert bytes(buf1) == b"\x00" * len(b"super-secret-1")
+        assert e2.value == b"super-secret-2"
+
+        # Unload wipes buffer
+        assert store.unload("svc1") is True
+        assert bytes(buf2) == b"\x00" * len(b"super-secret-2")
+
+        # unload_all wipes all buffers
+        ea = store.load("a", b"secret-a", 3600)
+        eb = store.load("b", b"secret-b", 3600)
+        buf_a, buf_b = ea.secret_buffer, eb.secret_buffer
+        assert store.unload_all() == 2
+        assert bytes(buf_a) == b"\x00" * len(b"secret-a")
+        assert bytes(buf_b) == b"\x00" * len(b"secret-b")
+
+    def test_secret_buffer_zeroed_on_expiry_and_reaper(self):
+        store = CredentialStore(_reaper_interval=0.05)
+        e_get = store.load("exp-get", b"secret-get", 0)
+        buf_get = e_get.secret_buffer
+        time.sleep(0.02)
+        assert store.get("exp-get") is None
+        assert bytes(buf_get) == b"\x00" * len(b"secret-get")
+
+        e_status = store.load("exp-status", b"secret-status", 0)
+        buf_status = e_status.secret_buffer
+        time.sleep(0.02)
+        assert store.status() == []
+        assert bytes(buf_status) == b"\x00" * len(b"secret-status")
+
+        e_reap = store.load("exp-reap", b"secret-reap", 0)
+        buf_reap = e_reap.secret_buffer
+        store.start_reaper()
+        try:
+            time.sleep(0.2)
+            assert bytes(buf_reap) == b"\x00" * len(b"secret-reap")
+        finally:
+            store.stop_reaper()
+
+    def test_pinned_policy_sleep_selective_unload_and_mac_clear(self):
+        store = CredentialStore()
+        sleep_policy = PinnedPolicy(type="secret", env_var="SLEEP_KEY", lock_on_sleep=True)
+        keep_policy = PinnedPolicy(type="secret", env_var="KEEP_KEY", lock_on_sleep=False)
+
+        e_sleep = store.load(
+            "sleep-svc",
+            b"sleep-secret",
+            3600,
+            pinned_policy=sleep_policy,
+            pinned_manifest_mac="abc123",
+        )
+        e_keep = store.load(
+            "keep-svc",
+            b"keep-secret",
+            3600,
+            pinned_policy=keep_policy,
+            pinned_manifest_mac="abc123",
+        )
+        e_plain = store.load("plain-svc", b"plain-secret", 3600)
+
+        sleep_buf = e_sleep.secret_buffer
+        removed = store.unload_sleep_sensitive()
+        assert removed == ["sleep-svc"]
+        assert bytes(sleep_buf) == b"\x00" * len(b"sleep-secret")
+        assert not store.is_unlocked("sleep-svc")
+        assert store.is_unlocked("keep-svc")
+        assert store.is_unlocked("plain-svc")
+
+        store.clear_pinned_manifest_mac()
+        keep_entry = store.get("keep-svc")
+        assert keep_entry is not None
+        assert keep_entry.pinned_manifest_mac is None
+        assert keep_entry.pinned_policy == keep_policy
+
+
+class TestAuthenticatedCrossPlatformIPC:
+    """Tests for IPC bearer token auth, canonical filenames, and 127.0.0.1 TCP fallback."""
+
+    def _raw_unix_request(self, sock_path: Path, payload: dict) -> dict:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(2.0)
+            sock.connect(str(sock_path))
+            data = json.dumps(payload).encode("utf-8")
+            sock.sendall(struct.pack("!I", len(data)) + data)
+            header = SocketClient._recv_exact(sock, 4)
+            assert header is not None
+            length = struct.unpack("!I", header)[0]
+            body = SocketClient._recv_exact(sock, length)
+            assert body is not None
+            return json.loads(body)
+        finally:
+            sock.close()
+
+    def test_canonical_sock_path_creates_ipc_token_and_json_and_cleans_up(self):
+        with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
+            km_dir = Path(tmpdir) / ".key-manager"
+            sock_path = km_dir / "sock"
+            store = CredentialStore()
+            server = SocketServer(store, socket_path=sock_path)
+            server.start()
+            try:
+                token_path = km_dir / "ipc.token"
+                endpoint_path = km_dir / "ipc.json"
+                assert server.token_path == token_path
+                assert server.endpoint_path == endpoint_path
+                assert token_path.is_file()
+                assert endpoint_path.is_file()
+                assert stat.S_IMODE(token_path.stat().st_mode) == 0o600
+                assert stat.S_IMODE(endpoint_path.stat().st_mode) == 0o600
+                descriptor = json.loads(endpoint_path.read_text(encoding="utf-8"))
+                assert descriptor["transport"] == "unix"
+                assert descriptor["socket_path"] == str(sock_path)
+                assert descriptor["token_path"] == str(token_path)
+            finally:
+                server.stop()
+
+            assert not sock_path.exists()
+            assert not (km_dir / "ipc.token").exists()
+            assert not (km_dir / "ipc.json").exists()
+
+    def test_mutating_actions_reject_missing_or_wrong_token(self):
+        assert MUTATING_IPC_ACTIONS == frozenset({"load", "unload", "unload_all"})
+        with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
+            sock_path = Path(tmpdir) / "auth.sock"
+            store = CredentialStore()
+            server = SocketServer(store, socket_path=sock_path)
+            server.start()
+            client = SocketClient(socket_path=sock_path)
+            try:
+                # Non-mutating actions succeed without token
+                assert self._raw_unix_request(sock_path, {"action": "ping"})["ok"] is True
+                assert self._raw_unix_request(sock_path, {"action": "status"})["ok"] is True
+
+                # Load/unload/unload_all without token or with wrong token are rejected
+                for bad_token in (None, "", "wrong-token", 123):
+                    load_req = {
+                        "action": "load",
+                        "service": "svc",
+                        "value": base64.b64encode(b"secret").decode(),
+                        "ttl": 60,
+                    }
+                    if bad_token is not None:
+                        load_req["token"] = bad_token
+                    resp = self._raw_unix_request(sock_path, load_req)
+                    assert resp["ok"] is False
+                    assert "Unauthorized" in resp["error"]
+                    assert not store.is_unlocked("svc")
+
+                # Load via authenticated SocketClient succeeds
+                assert client.load_credential("svc", b"real-secret", 60)["ok"] is True
+                assert store.is_unlocked("svc")
+
+                # Unauthenticated unload and unload_all are rejected without mutating store
+                for action in ("unload", "unload_all"):
+                    req = {"action": action, "service": "svc"} if action == "unload" else {"action": action}
+                    resp = self._raw_unix_request(sock_path, req)
+                    assert resp["ok"] is False
+                    assert "Unauthorized" in resp["error"]
+                    assert store.is_unlocked("svc")
+            finally:
+                server.stop()
+
+    def test_tcp_loopback_round_trip_collision_and_policy_provider(self, tmp_path: Path):
+        sock_path = tmp_path / "sock"
+        pinned = PinnedPolicy(type="secret", env_var="TCP_KEY", lock_on_sleep=True)
+        store = CredentialStore()
+        server = SocketServer(
+            store,
+            socket_path=sock_path,
+            transport="tcp",
+            policy_provider=lambda svc: pinned if svc == "tcp-svc" else None,
+        )
+        server.start()
+        try:
+            assert server.transport == "tcp"
+            assert isinstance(server.bound_port, int) and server.bound_port > 0
+            assert not sock_path.exists()
+            assert server.token_path == tmp_path / "ipc.token"
+            assert server.endpoint_path == tmp_path / "ipc.json"
+            descriptor = json.loads(server.endpoint_path.read_text(encoding="utf-8"))
+            assert descriptor == {
+                "transport": "tcp",
+                "host": "127.0.0.1",
+                "port": server.bound_port,
+                "token_path": str(server.token_path),
+            }
+
+            # Live TCP collision detection
+            colliding = SocketServer(store, socket_path=sock_path, transport="tcp")
+            with pytest.raises(RuntimeError, match="live process"):
+                colliding.start()
+
+            client = SocketClient(socket_path=sock_path)
+            assert client.ping() is True
+            load_resp = client.load_credential("tcp-svc", b"tcp-secret", 300)
+            assert load_resp["ok"] is True
+
+            entry = store.get("tcp-svc")
+            assert entry is not None
+            assert entry.value == b"tcp-secret"
+            assert entry.pinned_policy == pinned
+
+            assert client.is_unlocked("tcp-svc")["unlocked"] is True
+            assert len(client.status()["credentials"]) == 1
+            assert client.unload_credential("tcp-svc")["removed"] is True
+            assert not store.is_unlocked("tcp-svc")
+
+            client.load_credential("a", b"1", 60)
+            client.load_credential("b", b"2", 60)
+            assert client.unload_all()["count"] == 2
+        finally:
+            server.stop()
+
+        # Stale endpoint file is cleaned up cleanly on next start
+        stale_endpoint = tmp_path / "ipc.json"
+        stale_endpoint.write_text(
+            json.dumps({"transport": "tcp", "host": "127.0.0.1", "port": 65432}),
+            encoding="utf-8",
+        )
+        server2 = SocketServer(store, socket_path=sock_path, transport="tcp")
+        server2.start()
+        try:
+            assert SocketClient(socket_path=sock_path).ping() is True
+        finally:
+            server2.stop()
+
+    def test_tcp_client_refuses_non_loopback_host(self, tmp_path: Path):
+        sock_path = tmp_path / "sock"
+        endpoint_path = tmp_path / "ipc.json"
+        endpoint_path.write_text(
+            json.dumps({"transport": "tcp", "host": "192.168.1.50", "port": 9999}),
+            encoding="utf-8",
+        )
+        client = SocketClient(socket_path=sock_path)
+        with pytest.raises(ValueError, match="non-loopback"):
+            client.ping()
