@@ -1,16 +1,22 @@
 import { el } from "../shared/dom";
-import type {
-  AddServiceInput,
-  ImportSecretInput,
-  KmAppMutatePayload,
-  KmAppRemovePayload,
-  ServiceSummary,
-  ServiceType,
+import {
+  formatTapUnlockCta,
+  getEnrolledAvailableTapSlots,
+  resolvePrimaryTapSlot,
+  type AddServiceInput,
+  type ImportSecretInput,
+  type KmAppMutatePayload,
+  type KmAppRemovePayload,
+  type ServiceSummary,
+  type ServiceType,
+  type VaultSecuritySummary,
 } from "../shared/types";
 import {
+  isVaultTapAvailable,
   resolveInitialTtlSelection,
   validateAddServiceForm,
   validateImportSecretForm,
+  type CardAuthMode,
 } from "./state";
 import { createPasswordInput, createTtlPicker } from "./ttl-picker";
 
@@ -24,8 +30,11 @@ export interface VaultDialogsCallbacks {
 }
 
 export interface VaultDialogsController {
-  openAddDialog: () => void;
-  openImportDialog: (service: ServiceSummary) => void;
+  openAddDialog: (vaultSecurity?: VaultSecuritySummary | null) => void;
+  openImportDialog: (
+    service: ServiceSummary,
+    vaultSecurity?: VaultSecuritySummary | null,
+  ) => void;
   openDeleteDialog: (service: ServiceSummary) => void;
 }
 
@@ -169,6 +178,10 @@ export function createVaultDialogs(
     spellcheck: "false",
   });
 
+  let addVaultSecurity: VaultSecuritySummary | null = null;
+  let addAuthMode: CardAuthMode = "password";
+  let addSelectedSlotId: string | null = null;
+
   const addSecretValField = createPasswordInput({
     id: "add-secret-value",
     name: "secret_value",
@@ -185,10 +198,80 @@ export function createVaultDialogs(
     hint: "Required whenever saving a secret value.",
   });
 
+  const addTapSlotSelect = el("select", {
+    id: "add-tap-slot-select",
+    name: "add_slot_id",
+    className: "km-select",
+  });
+  const addTapSlotRow = el(
+    "div",
+    { className: "km-field", hidden: true },
+    el("label", { className: "km-label", htmlFor: "add-tap-slot-select" }, "Tap encryption method"),
+    addTapSlotSelect,
+  );
+  const addTapHintText = el(
+    "span",
+    { className: "km-hint" },
+    "Vault v2 tap encryption active — no password needed to encrypt.",
+  );
+  const addSwitchToPwBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm btn-ghost" },
+    "Use Master Password instead",
+  );
+  const addTapBox = el(
+    "div",
+    { className: "vault-tap-box", hidden: true },
+    addTapHintText,
+    addTapSlotRow,
+    el("div", { className: "vault-drawer-actions" }, addSwitchToPwBtn),
+  );
+
+  const addSwitchToTapBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm btn-ghost", hidden: true },
+    "Use Tap Encryption instead",
+  );
+
   const addUnlockImmediatelyCheckbox = el("input", {
     id: "add-unlock-immediately",
     name: "unlock_immediately",
     type: "checkbox",
+  });
+
+  const addEncryptLegend = el(
+    "legend",
+    null,
+    "Set & encrypt secret now (optional)",
+  );
+  const addEncryptFieldset = el(
+    "fieldset",
+    { className: "vault-fieldset" },
+    addEncryptLegend,
+    addSecretValField.container,
+    addTapBox,
+    addVaultPwField.container,
+    addSwitchToTapBtn,
+    el(
+      "label",
+      { className: "km-checkbox-row", htmlFor: "add-unlock-immediately" },
+      addUnlockImmediatelyCheckbox,
+      "Unlock immediately after saving",
+    ),
+  );
+
+  addTapSlotSelect.addEventListener("change", () => {
+    addSelectedSlotId = addTapSlotSelect.value || null;
+  });
+  addSwitchToPwBtn.addEventListener("click", () => {
+    addAuthMode = "password";
+    syncAddAuthUi();
+    addVaultPwField.input.focus();
+  });
+  addSwitchToTapBtn.addEventListener("click", () => {
+    addVaultPwField.clear();
+    addAuthMode = "tap";
+    syncAddAuthUi();
   });
 
   const secretSection = el(
@@ -230,19 +313,6 @@ export function createVaultDialogs(
         ),
       ),
     ),
-    el(
-      "fieldset",
-      { className: "vault-fieldset" },
-      el("legend", null, "Set & encrypt secret now (optional)"),
-      addSecretValField.container,
-      addVaultPwField.container,
-      el(
-        "label",
-        { className: "km-checkbox-row", htmlFor: "add-unlock-immediately" },
-        addUnlockImmediatelyCheckbox,
-        "Unlock immediately after saving",
-      ),
-    ),
   );
 
   // SSH fields
@@ -266,6 +336,11 @@ export function createVaultDialogs(
     autocapitalize: "none",
     spellcheck: "false",
   });
+  const sshManagedInVaultCheckbox = el("input", {
+    id: "add-ssh-managed-in-vault",
+    name: "ssh_managed_in_vault",
+    type: "checkbox",
+  });
   const sshSection = el(
     "div",
     { className: "vault-section-group", hidden: true },
@@ -281,7 +356,17 @@ export function createVaultDialogs(
       el("label", { className: "km-label", htmlFor: "add-ssh-host" }, "SSH host alias"),
       sshHostInput,
     ),
+    el(
+      "label",
+      { className: "km-checkbox-row", htmlFor: "add-ssh-managed-in-vault" },
+      sshManagedInVaultCheckbox,
+      "Manage SSH private key / passphrase in Vault",
+    ),
   );
+
+  sshManagedInVaultCheckbox.addEventListener("change", () => {
+    syncAddTypeSections();
+  });
 
   // OAuth fields
   const unlockCmdInput = el("input", {
@@ -310,6 +395,85 @@ export function createVaultDialogs(
     ),
   );
 
+  // Collapsible Advanced Security Policy <details>
+  const lockOnSleepCheckbox = el("input", {
+    id: "add-lock-on-sleep",
+    name: "lock_on_sleep",
+    type: "checkbox",
+    checked: false,
+  });
+  const confirmEachUseCheckbox = el("input", {
+    id: "add-confirm-each-use",
+    name: "confirm_each_use",
+    type: "checkbox",
+    checked: false,
+  });
+  const allowedCommandsInput = el("input", {
+    id: "add-allowed-commands",
+    name: "allowed_commands",
+    type: "text",
+    className: "km-input km-mono",
+    placeholder: "e.g. curl, gh, python3",
+    autocorrect: "off",
+    autocapitalize: "none",
+    spellcheck: "false",
+  });
+  const allowedCommandsField = el(
+    "div",
+    { className: "km-field" },
+    el(
+      "label",
+      { className: "km-label", htmlFor: "add-allowed-commands" },
+      "Allowed commands (optional)",
+    ),
+    el(
+      "span",
+      { className: "km-hint" },
+      "Comma-separated executable allowlist for run_with_credential.",
+    ),
+    allowedCommandsInput,
+  );
+  const advancedPolicyDetails = el(
+    "details",
+    { className: "vault-disclosure" },
+    el("summary", null, "Advanced Security Policy"),
+    el(
+      "div",
+      { className: "vault-disclosure-body vault-form-stack" },
+      el(
+        "div",
+        { className: "km-field" },
+        el(
+          "label",
+          { className: "km-checkbox-row", htmlFor: "add-lock-on-sleep" },
+          lockOnSleepCheckbox,
+          "Lock on system sleep",
+        ),
+        el(
+          "span",
+          { className: "km-hint" },
+          "Unchecked by default so long background tasks survive display or lid sleep.",
+        ),
+      ),
+      el(
+        "div",
+        { className: "km-field" },
+        el(
+          "label",
+          { className: "km-checkbox-row", htmlFor: "add-confirm-each-use" },
+          confirmEachUseCheckbox,
+          "Confirm each use",
+        ),
+        el(
+          "span",
+          { className: "km-hint" },
+          "Require a live user presence tap on every proxy execution.",
+        ),
+      ),
+      allowedCommandsField,
+    ),
+  );
+
   const addCancelBtn = el(
     "button",
     { type: "button", className: "btn" },
@@ -321,15 +485,86 @@ export function createVaultDialogs(
     "Save Service",
   );
 
+  function syncAddAuthUi(): void {
+    const isV2 = addVaultSecurity?.vault_version === "v2";
+    const tapAvailable = isVaultTapAvailable(addVaultSecurity);
+    const tapSlots = tapAvailable
+      ? getEnrolledAvailableTapSlots(addVaultSecurity)
+      : [];
+    const activeSlot = tapAvailable
+      ? resolvePrimaryTapSlot(addVaultSecurity, addSelectedSlotId)
+      : null;
+
+    if (!tapAvailable) {
+      addAuthMode = "password";
+    }
+
+    const useTap = Boolean(isV2 && tapAvailable && activeSlot && addAuthMode === "tap");
+    addTapBox.hidden = !useTap;
+    addVaultPwField.container.hidden = useTap;
+    addSwitchToTapBtn.hidden = !(isV2 && tapAvailable && !useTap);
+
+    const pwLabelEl = addVaultPwField.container.querySelector("label");
+    if (pwLabelEl) {
+      pwLabelEl.textContent = isV2
+        ? "Master Password"
+        : "Vault encryption password";
+    }
+    const pwHintEl = addVaultPwField.container.querySelector(".km-hint");
+    if (pwHintEl) {
+      pwHintEl.textContent = isV2
+        ? "Uses your Vault v2 Master Password whenever saving a secret."
+        : "Required whenever saving a secret value.";
+    }
+
+    if (useTap && activeSlot) {
+      addTapHintText.textContent = `${formatTapUnlockCta(activeSlot, "encrypt")} — no password typing required.`;
+      addTapSlotRow.hidden = tapSlots.length < 2;
+      if (tapSlots.length >= 2) {
+        addTapSlotSelect.replaceChildren(
+          ...tapSlots.map((slot) =>
+            el(
+              "option",
+              {
+                value: slot.slot_id,
+                selected: slot.slot_id === activeSlot.slot_id,
+              },
+              slot.label || slot.slot_id,
+            ),
+          ),
+        );
+        addTapSlotSelect.value = activeSlot.slot_id;
+        addSelectedSlotId = activeSlot.slot_id;
+      }
+    }
+  }
+
   function syncAddTypeSections(): void {
     secretSection.hidden = selectedType !== "secret";
     sshSection.hidden = selectedType !== "ssh";
     oauthSection.hidden = selectedType !== "oauth";
-    if (selectedType !== "secret") {
+    allowedCommandsField.hidden = selectedType !== "secret";
+
+    const showEncrypt =
+      selectedType === "secret" ||
+      (selectedType === "ssh" && sshManagedInVaultCheckbox.checked);
+    addEncryptFieldset.hidden = !showEncrypt;
+
+    if (selectedType === "ssh") {
+      addEncryptLegend.textContent =
+        "Store SSH private key or passphrase in Vault (optional)";
+      addSecretValField.input.placeholder = "SSH private key or passphrase";
+    } else {
+      addEncryptLegend.textContent = "Set & encrypt secret now (optional)";
+      addSecretValField.input.placeholder = "API key or token";
+    }
+
+    if (!showEncrypt) {
       addSecretValField.clear();
       addVaultPwField.clear();
       addUnlockImmediatelyCheckbox.checked = false;
     }
+    syncAddAuthUi();
   }
 
   for (const [typeKey, radio] of Object.entries(typeRadios) as Array<
@@ -364,7 +599,14 @@ export function createVaultDialogs(
     addVaultPwField.setInvalid(null);
   }
 
-  function resetAddDialog(): void {
+  function resetAddDialog(vaultSecurity?: VaultSecuritySummary | null): void {
+    addVaultSecurity = vaultSecurity ?? null;
+    const tapAvail = isVaultTapAvailable(addVaultSecurity);
+    addAuthMode = tapAvail ? "tap" : "password";
+    addSelectedSlotId = tapAvail
+      ? (resolvePrimaryTapSlot(addVaultSecurity)?.slot_id ?? null)
+      : null;
+
     selectedType = "secret";
     typeRadios.secret.checked = true;
     typeRadios.ssh.checked = false;
@@ -379,7 +621,12 @@ export function createVaultDialogs(
     addUnlockImmediatelyCheckbox.checked = false;
     keyPathInput.value = "";
     sshHostInput.value = "";
+    sshManagedInVaultCheckbox.checked = false;
     unlockCmdInput.value = "";
+    lockOnSleepCheckbox.checked = false;
+    confirmEachUseCheckbox.checked = false;
+    allowedCommandsInput.value = "";
+    advancedPolicyDetails.open = false;
     clearAddSensitiveInputs();
     clearAddValidation();
     syncAddTypeSections();
@@ -447,6 +694,8 @@ export function createVaultDialogs(
       secretSection,
       sshSection,
       oauthSection,
+      addEncryptFieldset,
+      advancedPolicyDetails,
     ),
     el("div", { className: "km-dialog-footer" }, addCancelBtn, addSubmitBtn),
   );
@@ -460,24 +709,39 @@ export function createVaultDialogs(
     const vaultPassword = addVaultPwField.input.value;
     clearAddSensitiveInputs();
 
+    const isV2 = addVaultSecurity?.vault_version === "v2";
     const ttlSel = addTtlPicker.getSelection();
-    const validation = validateAddServiceForm({
-      service: serviceInput.value,
-      type: selectedType,
-      description: descriptionInput.value,
-      ttlPreset: ttlSel.ttlPreset,
-      customTtl: ttlSel.customTtl,
-      envVar: envVarInput.value,
-      baseUrl: baseUrlInput.value,
-      authHeader: authHeaderInput.value,
-      authPrefix: authPrefixInput.value,
-      keyPath: keyPathInput.value,
-      sshHost: sshHostInput.value,
-      unlockCommand: unlockCmdInput.value,
-      secretValue,
-      vaultPassword,
-      unlockImmediately: addUnlockImmediatelyCheckbox.checked,
-    });
+    const validation = validateAddServiceForm(
+      {
+        service: serviceInput.value,
+        type: selectedType,
+        description: descriptionInput.value,
+        ttlPreset: ttlSel.ttlPreset,
+        customTtl: ttlSel.customTtl,
+        envVar: envVarInput.value,
+        baseUrl: baseUrlInput.value,
+        authHeader: authHeaderInput.value,
+        authPrefix: authPrefixInput.value,
+        keyPath: keyPathInput.value,
+        sshHost: sshHostInput.value,
+        unlockCommand: unlockCmdInput.value,
+        secretValue,
+        vaultPassword,
+        unlockImmediately: addUnlockImmediatelyCheckbox.checked,
+        lockOnSleep: lockOnSleepCheckbox.checked,
+        confirmEachUse: confirmEachUseCheckbox.checked,
+        allowedCommandsRaw: allowedCommandsInput.value,
+        sshManagedInVault:
+          selectedType === "ssh"
+            ? sshManagedInVaultCheckbox.checked
+            : undefined,
+      },
+      {
+        isV2,
+        authMode: addAuthMode,
+        slotId: addSelectedSlotId,
+      },
+    );
 
     if (!validation.ok) {
       addErrorBanner.textContent = validation.summary;
@@ -520,13 +784,18 @@ export function createVaultDialogs(
       return;
     }
 
+    const usedTap = validation.payload.auth_method === "tap";
     addSubmitBtn.disabled = true;
-    addSubmitBtn.textContent = "Saving...";
+    addSubmitBtn.textContent = usedTap ? "Waiting for tap..." : "Saving...";
     try {
       const res = await callbacks.onAddService(validation.payload);
       if (!res.ok) {
         addErrorBanner.textContent = res.error;
         addErrorBanner.hidden = false;
+        if (usedTap) {
+          addAuthMode = "password";
+          syncAddAuthUi();
+        }
         addSubmitBtn.disabled = false;
         addSubmitBtn.textContent = "Save Service";
         return;
@@ -536,6 +805,10 @@ export function createVaultDialogs(
       addErrorBanner.textContent =
         err instanceof Error ? err.message : String(err);
       addErrorBanner.hidden = false;
+      if (usedTap) {
+        addAuthMode = "password";
+        syncAddAuthUi();
+      }
       addSubmitBtn.disabled = false;
       addSubmitBtn.textContent = "Save Service";
     }
@@ -567,6 +840,10 @@ export function createVaultDialogs(
   });
 
   let importTargetService = "";
+  let importVaultSecurity: VaultSecuritySummary | null = null;
+  let importAuthMode: CardAuthMode = "password";
+  let importSelectedSlotId: string | null = null;
+
   const importTitle = el(
     "h1",
     { id: "import-dialog-title", className: "km-dialog-title" },
@@ -607,6 +884,44 @@ export function createVaultDialogs(
     hint: "Used to encrypt the credential into ~/.key-manager/vault/.",
   });
 
+  const importTapSlotSelect = el("select", {
+    id: "import-tap-slot-select",
+    name: "import_slot_id",
+    className: "km-select",
+  });
+  const importTapSlotRow = el(
+    "div",
+    { className: "km-field", hidden: true },
+    el(
+      "label",
+      { className: "km-label", htmlFor: "import-tap-slot-select" },
+      "Tap encryption method",
+    ),
+    importTapSlotSelect,
+  );
+  const importTapHintText = el(
+    "span",
+    { className: "km-hint" },
+    "Vault v2 tap encryption active — no password needed.",
+  );
+  const importSwitchToPwBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm btn-ghost" },
+    "Use Master Password instead",
+  );
+  const importTapBox = el(
+    "div",
+    { className: "vault-tap-box", hidden: true },
+    importTapHintText,
+    importTapSlotRow,
+    el("div", { className: "vault-drawer-actions" }, importSwitchToPwBtn),
+  );
+  const importSwitchToTapBtn = el(
+    "button",
+    { type: "button", className: "btn btn-sm btn-ghost", hidden: true },
+    "Use Tap Encryption instead",
+  );
+
   const importTtlPicker = createTtlPicker({
     idPrefix: "import-secret",
     label: "Unlock TTL",
@@ -632,6 +947,81 @@ export function createVaultDialogs(
     "Encrypt & Save",
   );
 
+  function syncImportAuthUi(): void {
+    const isV2 = importVaultSecurity?.vault_version === "v2";
+    const tapAvailable = isVaultTapAvailable(importVaultSecurity);
+    const tapSlots = tapAvailable
+      ? getEnrolledAvailableTapSlots(importVaultSecurity)
+      : [];
+    const activeSlot = tapAvailable
+      ? resolvePrimaryTapSlot(importVaultSecurity, importSelectedSlotId)
+      : null;
+
+    if (!tapAvailable) {
+      importAuthMode = "password";
+    }
+
+    const useTap = Boolean(
+      isV2 && tapAvailable && activeSlot && importAuthMode === "tap",
+    );
+    importTapBox.hidden = !useTap;
+    importVaultPwField.container.hidden = useTap;
+    importSwitchToTapBtn.hidden = !(isV2 && tapAvailable && !useTap);
+
+    const pwLabelEl = importVaultPwField.container.querySelector("label");
+    if (pwLabelEl) {
+      pwLabelEl.textContent = isV2
+        ? "Master Password *"
+        : "Vault encryption password *";
+    }
+    const pwHintEl = importVaultPwField.container.querySelector(".km-hint");
+    if (pwHintEl) {
+      pwHintEl.textContent = isV2
+        ? "Uses your Vault v2 Master Password."
+        : "Used to encrypt the credential into ~/.key-manager/vault/.";
+    }
+
+    if (useTap && activeSlot) {
+      importTapHintText.textContent =
+        "Vault v2 tap encryption active — no password typing required.";
+      importTapSlotRow.hidden = tapSlots.length < 2;
+      if (tapSlots.length >= 2) {
+        importTapSlotSelect.replaceChildren(
+          ...tapSlots.map((slot) =>
+            el(
+              "option",
+              {
+                value: slot.slot_id,
+                selected: slot.slot_id === activeSlot.slot_id,
+              },
+              slot.label || slot.slot_id,
+            ),
+          ),
+        );
+        importTapSlotSelect.value = activeSlot.slot_id;
+        importSelectedSlotId = activeSlot.slot_id;
+      }
+      importSubmitBtn.textContent = formatTapUnlockCta(activeSlot, "encrypt");
+    } else {
+      importSubmitBtn.textContent = "Encrypt & Save";
+    }
+  }
+
+  importTapSlotSelect.addEventListener("change", () => {
+    importSelectedSlotId = importTapSlotSelect.value || null;
+    syncImportAuthUi();
+  });
+  importSwitchToPwBtn.addEventListener("click", () => {
+    importAuthMode = "password";
+    syncImportAuthUi();
+    importVaultPwField.input.focus();
+  });
+  importSwitchToTapBtn.addEventListener("click", () => {
+    importVaultPwField.clear();
+    importAuthMode = "tap";
+    syncImportAuthUi();
+  });
+
   function clearImportSensitiveInputs(): void {
     importSecretValField.clear();
     importVaultPwField.clear();
@@ -654,7 +1044,9 @@ export function createVaultDialogs(
       importSubtitle,
       importErrorBanner,
       importSecretValField.container,
+      importTapBox,
       importVaultPwField.container,
+      importSwitchToTapBtn,
       importTtlPicker.container,
       el(
         "label",
@@ -675,15 +1067,23 @@ export function createVaultDialogs(
     const vaultPassword = importVaultPwField.input.value;
     clearImportSensitiveInputs();
 
+    const isV2 = importVaultSecurity?.vault_version === "v2";
     const ttlSel = importTtlPicker.getSelection();
-    const validation = validateImportSecretForm({
-      service: importTargetService,
-      secretValue,
-      vaultPassword,
-      ttlPreset: ttlSel.ttlPreset,
-      customTtl: ttlSel.customTtl,
-      unlockImmediately: importUnlockImmediately.checked,
-    });
+    const validation = validateImportSecretForm(
+      {
+        service: importTargetService,
+        secretValue,
+        vaultPassword,
+        ttlPreset: ttlSel.ttlPreset,
+        customTtl: ttlSel.customTtl,
+        unlockImmediately: importUnlockImmediately.checked,
+      },
+      {
+        isV2,
+        authMode: importAuthMode,
+        slotId: importSelectedSlotId,
+      },
+    );
 
     if (!validation.ok) {
       importErrorBanner.textContent = validation.summary;
@@ -708,15 +1108,21 @@ export function createVaultDialogs(
       return;
     }
 
+    const usedTap = validation.payload.auth_method === "tap";
     importSubmitBtn.disabled = true;
-    importSubmitBtn.textContent = "Encrypting...";
+    importSubmitBtn.textContent = usedTap
+      ? "Waiting for tap..."
+      : "Encrypting...";
     try {
       const res = await callbacks.onImportSecret(validation.payload);
       if (!res.ok) {
         importErrorBanner.textContent = res.error;
         importErrorBanner.hidden = false;
+        if (usedTap) {
+          importAuthMode = "password";
+        }
         importSubmitBtn.disabled = false;
-        importSubmitBtn.textContent = "Encrypt & Save";
+        syncImportAuthUi();
         return;
       }
       importDialog.close("submitted");
@@ -724,8 +1130,11 @@ export function createVaultDialogs(
       importErrorBanner.textContent =
         err instanceof Error ? err.message : String(err);
       importErrorBanner.hidden = false;
+      if (usedTap) {
+        importAuthMode = "password";
+      }
       importSubmitBtn.disabled = false;
-      importSubmitBtn.textContent = "Encrypt & Save";
+      syncImportAuthUi();
     }
   });
 
@@ -870,15 +1279,25 @@ export function createVaultDialogs(
   hostContainer.replaceChildren(addDialog, importDialog, deleteDialog);
 
   return {
-    openAddDialog: () => {
-      resetAddDialog();
+    openAddDialog: (vaultSecurity?: VaultSecuritySummary | null) => {
+      resetAddDialog(vaultSecurity);
       if (!addDialog.open) {
         addDialog.showModal();
       }
       serviceInput.focus();
     },
-    openImportDialog: (service: ServiceSummary) => {
+    openImportDialog: (
+      service: ServiceSummary,
+      vaultSecurity?: VaultSecuritySummary | null,
+    ) => {
       importTargetService = service.service;
+      importVaultSecurity = vaultSecurity ?? null;
+      const tapAvail = isVaultTapAvailable(importVaultSecurity);
+      importAuthMode = tapAvail ? "tap" : "password";
+      importSelectedSlotId = tapAvail
+        ? (resolvePrimaryTapSlot(importVaultSecurity)?.slot_id ?? null)
+        : null;
+
       importTitle.textContent = `Import Secret: ${service.service}`;
       importSubtitle.textContent = service.has_vault_file
         ? `Rotate the encrypted vault file for '${service.service}'.`
@@ -887,9 +1306,9 @@ export function createVaultDialogs(
       importTtlPicker.setSelection(initialTtl.ttlPreset, initialTtl.customTtl);
       importUnlockImmediately.checked = true;
       importSubmitBtn.disabled = false;
-      importSubmitBtn.textContent = "Encrypt & Save";
       clearImportSensitiveInputs();
       clearImportValidation();
+      syncImportAuthUi();
       if (!importDialog.open) {
         importDialog.showModal();
       }

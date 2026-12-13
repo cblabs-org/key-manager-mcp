@@ -4,7 +4,7 @@ wo_id: WO-08.4
 pr_id: PR-08
 title: Upgrade CLI to Vault v2, Cross-Platform Plugin Launcher, Rules, Skill & Docs
 complexity: standard
-status: PENDING
+status: COMPLETED
 allowed_files:
 - key_manager/cli.py
 - key_manager/server.py
@@ -32,7 +32,31 @@ verification_command: cd ui && npm run typecheck && npm test && cd .. && /Users/
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: 31f7efb2eebd84bff2db5962a786c5569c14cc44fbe2f890fa1c716890898a2f
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 4
+  receipt_id: rcpt_272e9fd708b5
+  commit_sha: 73403e54a44c03546b01777eb321ca1e7e4151d8
+  files_modified:
+  - README.md
+  - key_manager/cli.py
+  - key_manager/server.py
+  - plugin/mcp_config.json
+  - plugin/plugin.json
+  - plugin/rules/AGENTS.md
+  - plugin/scripts/launch-vault.sh
+  - plugin/scripts/launch_vault.py
+  - plugin/skills/key-manager/SKILL.md
+  - scripts/install_plugin.py
+  - tests/test_cli.py
+  - tests/test_plugin_manifest.py
+  - tests/test_server.py
+  verification_summary: 'cd ui && npm run typecheck && npm test && cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python
+    -m pytest -v: ============================= 649 passed in 35.12s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-08.4 — Upgrade CLI to Vault v2, Cross-Platform Plugin Launcher, Rules, Skill & Docs
@@ -113,4 +137,35 @@ Complete the terminal CLI v2 experience (`key_manager/cli.py` + server IPC unloc
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+- **Server Vault v2 Tap Selection, Multi-Key FIDO2 & Authenticated IPC Unlock (`key_manager/server.py`):**
+  - Wired `_vault_security_summary` to `provider_registry.select_default_tap_slot(meta)` so `default_tap_slot_id` reflects live provider availability and priority (`macos_touchid` > `fido2_hmac` > `windows_hello`).
+  - Wired `_acquire_vmk` to `provider_registry.request_auto_tap_share(meta.vault_id, meta, reason, slot_id=slot_id)` so multi-key FIDO2 `allowList` matching (`request_tap_for_enrolled_slots`) is active end-to-end and loads the matched slot's session share, while still checking `vault_session_store.get_share()` before prompting in `password_session_plus_tap` mode.
+  - Added `_allocate_slot_id` in `_enroll_slot_for_v2` so enrolling multiple `fido2_hmac` keys generates unique suffixed IDs (`fido2-hmac`, `fido2-hmac-2`, ...) and falls back to `provider_params["device_label"]` when no explicit label is supplied.
+  - Extracted `_unlock_service_internal` and added `_ServerSocketServer` (subclassing `SocketServer` without editing forbidden `key_manager/store.py`) to expose an authenticated local IPC `"unlock"` action (preserving `VaultSessionStore`, `PrivateSshAgent`, `PinnedPolicy`, `manifest_mac`, `UnlockRateLimiter`, and `AuditLog`) and keep `PrivateSshAgent` synchronized on IPC `unload`/`unload_all`. Updated `SERVER_INSTRUCTIONS` with Vault v2 CLI commands.
+- **CLI v2 Upgrade (`key_manager/cli.py`):**
+  - Added `init`, `migrate`, `slot list|add|remove` (mechanically refusing to remove the last `"password"` slot and displaying `device_label`), and `passwd` subcommands.
+  - Upgraded `add` with `--lock-on-sleep`, `--confirm-each-use`, and repeatable `--allow-cmd`; upgraded `import` with `--password` / `--slot` for Vault v2 VMK encryption; upgraded `unlock` with `--password` / `--slot`, 65s authenticated IPC unlock, and automatic `getpass` Master Password fallback on cancelled/unavailable/sealed tap or headless SSH; added Vault security posture line to `status`.
+- **Cross-Platform Plugin Launcher & Installer (`plugin/scripts/launch_vault.py`, `plugin/scripts/launch-vault.sh`, `plugin/mcp_config.json`, `scripts/install_plugin.py`):**
+  - Added stdlib-only executable (`0o755`) `plugin/scripts/launch_vault.py` resolving POSIX and Windows `.venv`, `KEY_MANAGER_REPO_ROOT`, `PLUGIN_ROOT`, `~/.local/bin/key-manager`, `uv`, and `sys.executable` over clean stdio; updated `plugin/mcp_config.json` and aligned `plugin/scripts/launch-vault.sh` to delegate to it.
+  - Enhanced `scripts/install_plugin.py` with cross-platform `resolve_venv_cli(...)` and optional dry-run-safe `ensure_macos_helper(...)` (`--skip-macos-helper`).
+- **Plugin Bundle, Rules, Skill & Docs (`plugin/plugin.json`, `plugin/rules/AGENTS.md`, `plugin/skills/key-manager/SKILL.md`, `README.md`):**
+  - Bumped `plugin/plugin.json` to `0.2.0`; updated `plugin/rules/AGENTS.md` (plain markdown, no frontmatter, `< 8192` bytes), `plugin/skills/key-manager/SKILL.md`, and `README.md` for Vault v2 envelope encryption, Split-Key 2FA, Touch ID / FIDO2 / Windows Hello, `PrivateSshAgent`, policy pinning, `lock_on_sleep`, MCP App UI v2, and CLI v2.
+- **Tests (`tests/test_server.py`, `tests/test_cli.py`, `tests/test_plugin_manifest.py`):**
+  - Added isolated unit tests covering live tap priority, multi-key FIDO2 `allowList` unlock, authenticated IPC `"unlock"`, all CLI v2 subcommands/flags/fallbacks, `launch_vault.py` POSIX/Windows resolution, and `ensure_macos_helper` dry-run/skip paths.
+
+### Decisions Made
+- **decisions_made:**
+  - Subclassed `SocketServer` as `_ServerSocketServer` in `key_manager/server.py` rather than modifying forbidden `key_manager/store.py`, and explicitly attached the `0o600` bearer token from `client.token_path` in `cli._ipc_unlock` because `SocketClient._send_request` only auto-attaches tokens for `MUTATING_IPC_ACTIONS`.
+  - Checked `vault_session_store.get_share()` before calling `provider_registry.request_auto_tap_share` in `password_session_plus_tap` mode so sealed sessions fail fast with `session_sealed: True` without prompting for a physical tap.
+  - Used `transport="tcp"` in `test_server_ipc_unlock_action_enforces_token_and_unlocks_v2` to avoid macOS's 104-byte `AF_UNIX` path limit on long pytest `tmp_path` directories.
+
+### Dead Ends
+- **dead_ends:**
+  - Initial `test_server_ipc_unlock_action_enforces_token_and_unlocks_v2` using default `AF_UNIX` socket inside pytest `tmp_path` hit `OSError: AF_UNIX path too long` on macOS; switched test socket server to `transport="tcp"` (loopback `127.0.0.1`).
+
+### Verification
+- `cd ui && npm run typecheck && npm test` (4 test files, 53 tests passed)
+- `/Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m pytest -v` (649 tests passed)
+- `agy plugin validate plugin --strict` (`Validation passed`)
+- Verified via `pa wo verify WO-08.4`

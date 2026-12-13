@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import json
 import logging
 import os
@@ -47,6 +48,7 @@ from key_manager.slots import (
     SESSION_MODES,
     TAP_SLOT_TYPES,
     KeySlot,
+    VaultMetadata,
     derive_ram_session_share,
     validate_slot_id,
 )
@@ -117,7 +119,68 @@ def _resolve_policy_for_ipc(service_name: str) -> PinnedPolicy | None:
     return None
 
 
-socket_server = SocketServer(
+class _ServerSocketServer(SocketServer):
+    """SocketServer subclass adding authenticated server-side v2 unlock IPC."""
+
+    def _dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(request, dict) and request.get("action") == "unlock":
+            token = request.get("token")
+            if (
+                not isinstance(token, str)
+                or not self._ipc_token
+                or not hmac.compare_digest(token, self._ipc_token)
+            ):
+                return {
+                    "ok": False,
+                    "error": "Unauthorized: invalid or missing IPC token",
+                }
+            service = request.get("service")
+            if not isinstance(service, str):
+                return {"ok": False, "error": "Invalid service: expected string"}
+            raw_ttl = request.get("ttl", "4h")
+            if isinstance(raw_ttl, bool):
+                return {"ok": False, "error": "Invalid ttl"}
+            ttl_str = str(raw_ttl) if isinstance(raw_ttl, int) else raw_ttl
+            if not isinstance(ttl_str, str):
+                return {"ok": False, "error": "Invalid ttl: expected duration string or seconds"}
+            auth_method = request.get("auth_method", "auto")
+            if not isinstance(auth_method, str):
+                return {"ok": False, "error": "Invalid auth_method: expected string"}
+            slot_id = request.get("slot_id")
+            if slot_id is not None and not isinstance(slot_id, str):
+                return {"ok": False, "error": "Invalid slot_id: expected string or null"}
+            password = request.get("password", "")
+            if not isinstance(password, str):
+                return {"ok": False, "error": "Invalid password: expected string"}
+            return asyncio.run(
+                _unlock_service_internal(
+                    service=service,
+                    password=password,
+                    ttl=ttl_str,
+                    auth_method=auth_method,
+                    slot_id=slot_id,
+                    tool_name="cli_unlock",
+                )
+            )
+
+        resp = super()._dispatch(request)
+        if isinstance(request, dict) and resp.get("ok"):
+            action = request.get("action")
+            if action == "unload_all":
+                private_ssh_agent.unload_all()
+            elif action == "unload" and isinstance(request.get("service"), str):
+                svc_name = request["service"]
+                manifest.load()
+                key_path = (
+                    manifest.get_service(svc_name).key_path
+                    if svc_name in manifest
+                    else None
+                )
+                private_ssh_agent.unload_service(svc_name, key_path or None)
+        return resp
+
+
+socket_server = _ServerSocketServer(
     store,
     socket_path=SOCKET_PATH,
     policy_provider=_resolve_policy_for_ipc,
@@ -145,18 +208,25 @@ Agent workflow:
 
 User CLI (`key-manager`, on $PATH at ~/.local/bin/key-manager or
 /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/key-manager):
+- Vault v2 setup, legacy v1 migration, hardware/biometric slots, and Master Password:
+    key-manager init [--session-mode keychain_plus_tap|password_session_plus_tap] [--enroll macos_touchid|fido2_hmac|windows_hello] [--slot-label "<label>"]
+    key-manager migrate [--enroll macos_touchid|fido2_hmac|windows_hello] [--slot-label "<label>"]
+    key-manager slot list
+    key-manager slot add <macos_touchid|fido2_hmac|windows_hello> [--label "<label>"]
+    key-manager slot remove <slot_id>
+    key-manager passwd
 - Add + import + unlock an env-var secret (for `run_with_credential`):
-    key-manager add <service> --type secret --env-var <ENV_VAR> --description "<desc>" [--ttl 4h]
-    key-manager import <service>
-    key-manager unlock <service> [4h]
+    key-manager add <service> --type secret --env-var <ENV_VAR> --description "<desc>" [--ttl 4h] [--lock-on-sleep] [--confirm-each-use] [--allow-cmd <executable>]
+    key-manager import <service> [--password | --slot <slot_id>]
+    key-manager unlock <service> [4h] [--password | --slot <slot_id>]
 - Add + import + unlock an HTTP API secret (for `authenticated_request`):
-    key-manager add <service> --type secret --base-url <URL> [--auth-header Authorization] [--auth-prefix "Bearer "] [--env-var <ENV_VAR>] --description "<desc>" [--ttl 4h]
-    key-manager import <service>
-    key-manager unlock <service> [4h]
+    key-manager add <service> --type secret --base-url <URL> [--auth-header Authorization] [--auth-prefix "Bearer "] [--env-var <ENV_VAR>] --description "<desc>" [--ttl 4h] [--lock-on-sleep] [--confirm-each-use]
+    key-manager import <service> [--password | --slot <slot_id>]
+    key-manager unlock <service> [4h] [--password | --slot <slot_id>]
 - Add or generate an SSH key (for `ssh_command`):
-    key-manager add <service> --type ssh --link <path/to/key> --ssh-host <host> --description "<desc>" [--ttl 4h]
+    key-manager add <service> --type ssh --link <path/to/key> --ssh-host <host> --description "<desc>" [--ttl 4h] [--lock-on-sleep] [--confirm-each-use]
     key-manager generate <service> [--algorithm ed25519|rsa] [--path <path>] [--ssh-host <host>] [--description "<desc>"] [--ttl 4h]
-    key-manager unlock <service> [4h]
+    key-manager unlock <service> [4h] [--password | --slot <slot_id>]
 - Add an OAuth service:
     key-manager add <service> --type oauth --unlock-command "<cmd>" --description "<desc>" [--ttl 4h]
     key-manager unlock <service> [4h]
@@ -332,7 +402,7 @@ def _vault_security_summary() -> dict[str, Any]:
 
     if vault.is_v2_initialized():
         meta = vault.load_metadata()
-        default_tap = meta.default_tap_slot()
+        default_tap = provider_registry.select_default_tap_slot(meta)
         if meta.session_mode == "keychain_plus_tap":
             session_unsealed = True
             session_expires_at = None
@@ -494,30 +564,26 @@ async def _acquire_vmk(
     if slot_id is not None:
         try:
             validate_slot_id(slot_id)
-            slot = meta.get_slot(slot_id)
+            explicit_slot = meta.get_slot(slot_id)
         except KeyError as exc:
             err_msg = exc.args[0] if exc.args else str(exc)
             return None, {"ok": False, "error": str(err_msg)}
         except ValueError as exc:
             return None, {"ok": False, "error": str(exc)}
-    else:
-        slot = meta.default_tap_slot()
-        if slot is None:
+        if explicit_slot.slot_type not in TAP_SLOT_TYPES:
             return None, {
                 "ok": False,
-                "error": "No hardware or biometric tap slot is enrolled.",
+                "error": f"Slot '{explicit_slot.slot_id}' is not a split-key tap slot.",
             }
-
-    if slot.slot_type not in TAP_SLOT_TYPES:
+    elif not meta.tap_slots():
         return None, {
             "ok": False,
-            "error": f"Slot '{slot.slot_id}' is not a split-key tap slot.",
+            "error": "No hardware or biometric tap slot is enrolled.",
         }
 
     share_session: bytearray | None = None
     share_tap: bytearray | None = None
     try:
-        provider = provider_registry.get_available(slot.slot_type)
         if meta.session_mode == "password_session_plus_tap":
             share_session = vault_session_store.get_share()
             if share_session is None:
@@ -528,27 +594,30 @@ async def _acquire_vmk(
                     ),
                     "session_sealed": True,
                 }
-        else:
-            raw_sess = await asyncio.to_thread(
-                provider.load_session_share,
-                meta.vault_id,
-                slot.slot_id,
-                slot.provider_params,
-            )
-            share_session = bytearray(raw_sess)
 
-        raw_tap = await asyncio.to_thread(
-            provider.request_tap_share,
+        matched_slot, raw_tap = await asyncio.to_thread(
+            provider_registry.request_auto_tap_share,
             meta.vault_id,
-            slot.slot_id,
-            slot.provider_params,
+            meta,
             reason,
+            slot_id=slot_id,
         )
         share_tap = bytearray(raw_tap)
 
+        if meta.session_mode != "password_session_plus_tap":
+            matched_provider = provider_registry.get(matched_slot.slot_type)
+            raw_sess = await asyncio.to_thread(
+                matched_provider.load_session_share,
+                meta.vault_id,
+                matched_slot.slot_id,
+                matched_slot.provider_params,
+            )
+            share_session = bytearray(raw_sess)
+
+        assert share_session is not None
         vmk = await asyncio.to_thread(
             vault.unlock_vmk_with_split_slot,
-            slot.slot_id,
+            matched_slot.slot_id,
             share_session,
             share_tap,
         )
@@ -568,6 +637,20 @@ async def _acquire_vmk(
     finally:
         zero_bytes(share_session)
         zero_bytes(share_tap)
+
+
+def _allocate_slot_id(meta: VaultMetadata, slot_type: str) -> str:
+    """Allocate a slot_id, generating unique suffixed IDs for multi-key ``fido2_hmac``."""
+    base = slot_type.replace("_", "-")
+    if slot_type != "fido2_hmac":
+        return base
+    existing = {s.slot_id for s in meta.slots}
+    if base not in existing:
+        return base
+    counter = 2
+    while f"{base}-{counter}" in existing:
+        counter += 1
+    return f"{base}-{counter}"
 
 
 async def _enroll_slot_for_v2(
@@ -607,8 +690,9 @@ async def _enroll_slot_for_v2(
     share_sess: bytearray | None = None
     try:
         provider = provider_registry.get_available(slot_type)
-        slot_id = slot_type.replace("_", "-")
-        effective_label = (label or "").strip() or provider.probe().label
+        slot_id = _allocate_slot_id(meta, slot_type)
+        explicit_label = (label or "").strip()
+        effective_label = explicit_label or provider.probe().label
 
         raw_tap, params = await asyncio.to_thread(
             provider.enroll,
@@ -618,6 +702,10 @@ async def _enroll_slot_for_v2(
             f"Enroll {effective_label} for Key Manager",
         )
         share_tap = bytearray(raw_tap)
+        if not explicit_label and isinstance(params, dict):
+            dev_label = params.get("device_label")
+            if isinstance(dev_label, str) and dev_label.strip():
+                effective_label = dev_label.strip()
 
         if effective_mode == "password_session_plus_tap":
             share_sess = derive_ram_session_share(vmk, meta.vault_id)
@@ -1720,51 +1808,48 @@ async def km_app_state(ctx: Context | None = None) -> str:
     return json.dumps(_build_vault_state(), indent=2)
 
 
-@mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})
-async def km_app_unlock(
+async def _unlock_service_internal(
     service: str,
     password: str = "",
     ttl: str = "4h",
     auth_method: str = "auto",
     slot_id: str | None = None,
-    ctx: Context | None = None,
-) -> str:
-    """Unlock or refresh TTL of a service credential from the MCP App UI."""
+    *,
+    tool_name: str = "km_app_unlock",
+) -> dict[str, Any]:
+    """Shared server-side unlock implementation for MCP App UI and local CLI IPC."""
     global _verified_manifest_state
-    denied = _require_ui_client(ctx)
-    if denied is not None:
-        return denied
 
     try:
         validate_service_name(service)
         ttl_seconds = parse_duration(ttl)
     except ValueError as exc:
-        return json.dumps({"ok": False, "error": str(exc)})
+        return {"ok": False, "error": str(exc)}
 
     if auth_method not in ("auto", "tap", "password"):
-        return json.dumps({
+        return {
             "ok": False,
             "error": (
                 f"Invalid auth_method: {auth_method!r}. "
                 "Expected 'auto', 'tap', or 'password'."
             ),
-        })
+        }
 
     manifest.load()
     try:
         svc = manifest.get_service(service)
     except KeyError:
-        return json.dumps({"ok": False, "error": f"Unknown service: '{service}'"})
+        return {"ok": False, "error": f"Unknown service: '{service}'"}
 
     if svc.type == ServiceType.OAUTH:
         cmd_hint = svc.unlock_command or f"key-manager unlock {service} {ttl}"
-        return json.dumps({
+        return {
             "ok": False,
             "error": (
                 f"Service '{service}' uses an external OAuth flow. "
                 f"Run `{cmd_hint}` in your terminal."
             ),
-        })
+        }
 
     ver = vault.detect_version(service)
 
@@ -1778,7 +1863,7 @@ async def km_app_unlock(
             rate_limit_key=service,
         )
         if err is not None or vmk is None:
-            return json.dumps(err)
+            return err or {"ok": False, "error": "Unlock failed."}
 
         try:
             meta = vault.load_metadata()
@@ -1790,18 +1875,18 @@ async def km_app_unlock(
                 if not valid_mac:
                     audit_log.record(
                         service=service,
-                        tool="km_app_unlock",
+                        tool=tool_name,
                         target="policy_mismatch",
                         ok=False,
                         detail="policy_mismatch: manifest_mac verification failed",
                     )
-                    return json.dumps({
+                    return {
                         "ok": False,
                         "error": (
                             "Manifest integrity check failed "
                             "(manifest_mac mismatch)."
                         ),
-                    })
+                    }
                 mac = meta.manifest_mac
             else:
                 mac = await asyncio.to_thread(
@@ -1815,7 +1900,7 @@ async def km_app_unlock(
                     vault.load_with_vmk, service, vmk, meta.vault_id
                 )
             except (FileNotFoundError, ValueError) as exc:
-                return json.dumps({"ok": False, "error": str(exc)})
+                return {"ok": False, "error": str(exc)}
 
             try:
                 if svc.type == ServiceType.SECRET:
@@ -1831,10 +1916,10 @@ async def km_app_unlock(
                         service, svc, pt_buf, ttl_seconds
                     )
                     if not ok:
-                        return json.dumps({
+                        return {
                             "ok": False,
                             "error": ssh_err or "SSH unlock failed",
-                        })
+                        }
                     store.load(
                         service,
                         b"__ssh_agent__",
@@ -1847,12 +1932,12 @@ async def km_app_unlock(
 
             audit_log.record(
                 service=service,
-                tool="km_app_unlock",
+                tool=tool_name,
                 target=auth_method,
                 ok=True,
                 detail=f"ttl={ttl}",
             )
-            return json.dumps({"ok": True, "entry": _service_summary(svc)})
+            return {"ok": True, "entry": _service_summary(svc)}
         finally:
             zero_bytes(vmk)
 
@@ -1865,49 +1950,49 @@ async def km_app_unlock(
             or (svc.type == ServiceType.SSH and svc.ssh_managed_in_vault)
         )
     ):
-        return json.dumps({
+        return {
             "ok": False,
             "error": (
                 f"No encrypted vault file found for '{service}'. "
                 "Import a secret first."
             ),
-        })
+        }
 
     # Legacy v1 .enc secret or direct-passphrase linked SSH key
     if auth_method == "tap":
-        return json.dumps({
+        return {
             "ok": False,
             "error": (
                 f"Service '{service}' uses legacy v1 or passphrase authentication; "
                 "migrate to Vault v2 to enable tap unlock."
             ),
-        })
+        }
 
     if not isinstance(password, str) or not password:
-        return json.dumps({"ok": False, "error": "Password is required."})
+        return {"ok": False, "error": "Password is required."}
 
     retry_after = rate_limiter.check(service)
     if retry_after > 0:
-        return json.dumps({
+        return {
             "ok": False,
             "error": (
                 f"Too many failed attempts for '{service}'. "
                 f"Try again in {retry_after}s."
             ),
             "retry_after_seconds": retry_after,
-        })
+        }
 
     if svc.type == ServiceType.SECRET:
         try:
             plaintext = await asyncio.to_thread(vault.load, service, password)
         except FileNotFoundError:
-            return json.dumps({
+            return {
                 "ok": False,
                 "error": (
                     f"No encrypted vault file found for '{service}'. "
                     "Import a secret first."
                 ),
-            })
+            }
         except ValueError:
             cooldown = rate_limiter.record_failure(service)
             err_msg = (
@@ -1916,11 +2001,11 @@ async def km_app_unlock(
                 if cooldown > 0
                 else f"Wrong password for '{service}'."
             )
-            return json.dumps({
+            return {
                 "ok": False,
                 "error": err_msg,
                 "retry_after_seconds": cooldown,
-            })
+            }
 
         pt_buf = bytearray(plaintext)
         try:
@@ -1933,7 +2018,7 @@ async def km_app_unlock(
             )
         finally:
             zero_bytes(pt_buf)
-        return json.dumps({"ok": True, "entry": _service_summary(svc)})
+        return {"ok": True, "entry": _service_summary(svc)}
 
     # svc.type == ServiceType.SSH (direct passphrase against linked key_path)
     ok, err = await asyncio.to_thread(
@@ -1946,11 +2031,11 @@ async def km_app_unlock(
     if not ok:
         cooldown = rate_limiter.record_failure(service)
         safe_err = (err or "SSH unlock failed").replace(password, "[REDACTED]")
-        return json.dumps({
+        return {
             "ok": False,
             "error": safe_err,
             "retry_after_seconds": cooldown,
-        })
+        }
 
     rate_limiter.record_success(service)
     store.load(
@@ -1959,7 +2044,32 @@ async def km_app_unlock(
         ttl_seconds,
         pinned_policy=svc.policy_snapshot(),
     )
-    return json.dumps({"ok": True, "entry": _service_summary(svc)})
+    return {"ok": True, "entry": _service_summary(svc)}
+
+
+@mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})
+async def km_app_unlock(
+    service: str,
+    password: str = "",
+    ttl: str = "4h",
+    auth_method: str = "auto",
+    slot_id: str | None = None,
+    ctx: Context | None = None,
+) -> str:
+    """Unlock or refresh TTL of a service credential from the MCP App UI."""
+    denied = _require_ui_client(ctx)
+    if denied is not None:
+        return denied
+
+    result = await _unlock_service_internal(
+        service=service,
+        password=password,
+        ttl=ttl,
+        auth_method=auth_method,
+        slot_id=slot_id,
+        tool_name="km_app_unlock",
+    )
+    return json.dumps(result)
 
 
 @mcp.tool(structured_output=False, meta={"ui": {"visibility": ["app"]}})

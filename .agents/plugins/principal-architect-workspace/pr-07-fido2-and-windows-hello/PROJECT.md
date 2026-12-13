@@ -22,26 +22,26 @@ charter:
     -v
   charter_locked: true
   charter_hash: c35d096200eac1a14810c340f73742791cf1dff2063fd76fcf5f645803084c0e
-status: APPROVED
+status: GRADUATED
 approved_at: '2026-12-07T13:22:27.083912Z'
-github_pr: null
+github_pr: 7
 work_orders:
 - id: WO-07.1
   slug: wo1-fido2-hmac-titan-provider
   title: FIDO2 CTAP2 hmac-secret Provider for Google Titan & YubiKey (HID + Windows
     WebAuthn)
   complexity: architect
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 907414a9c5e106bfcca7c7b9d6737b2783f4ed37
 - id: WO-07.2
   slug: wo2-windows-hello-dpapi-and-registry
   title: Windows Hello WinRT + Win32 DPAPI Unlock Provider & ProviderRegistry Auto-Tap
     Priority
   complexity: standard
-  status: PENDING
-  attempts: 0
-  commit_sha: null
+  status: COMPLETED
+  attempts: 3
+  commit_sha: 8f98a7abe00e2aa1bdfe5752af76a68515dbd1a2
 ---
 
 # PR-07 — FIDO2 Hardware Key (hmac-secret for Titan/YubiKey) & Windows Hello Unlock Providers
@@ -98,3 +98,17 @@ work_orders:
 | Date | Role | Action | Notes |
 |---|---|---|---|
 | 2026-12-07 | `pa` | Authored `PR-07` Part II Plan & Work Orders (`WO-07.1`, `WO-07.2`) | Decomposed `PR-07` into 2 sequential single-writer Work Orders (`wo1-fido2-hmac-titan-provider`, `wo2-windows-hello-dpapi-and-registry`); left `status: PLANNED` awaiting human plan sign-off. |
+| 2026-12-10 | `pa` | Step 6A Cold-Firewall Audit (Round 1) & Step 6B Graduation | Cold-Firewall Auditor returned `APPROVED` across all 5 axes (`637 passed, 0 failed, 0 skipped`) at `7abec01`; published `AUDIT-round-1.md` to GitHub PR #7 and graduated `PR-07` (`builtin` memory updated). |
+
+<!-- pa:graduation-summary start -->
+### Graduation Summary (`PR-07` / `pr-07-fido2-and-windows-hello` — `GRADUATED`)
+
+- **Completed Date:** 2026-12-07
+- **Graduation Mode:** `builtin`
+- **Latest Audit:** Round 1 — `APPROVED` (`7abec01bbf11`)
+
+| WO-ID | Status | Attempts | Commit SHA |
+|---|---|---|---|
+| WO-07.1 | COMPLETED | 3 | `907414a9c5e1` |
+| WO-07.2 | COMPLETED | 3 | `8f98a7abe00e` |
+<!-- pa:graduation-summary end -->

@@ -4,7 +4,7 @@ wo_id: WO-08.3
 pr_id: PR-08
 title: Upgrade Vault Console to v2 Setup/Migration Wizard, Slot Manager & Bundles
 complexity: architect
-status: PENDING
+status: COMPLETED
 allowed_files:
 - ui/src/vault/**
 - ui/src/styles/vault.css
@@ -32,7 +32,30 @@ verification_command: cd ui && npm run typecheck && npm test && npm run build &&
 max_attempts: 5
 max_structural_failures: 2
 spec_hash: bf602ed133247f859b6b556572fa58fafe090c30a67f942bf8d3682d71183aba
-completion: null
+completion:
+  status: COMPLETED
+  attempt_num: 3
+  receipt_id: rcpt_085f7f428e59
+  commit_sha: 8c8ddfc8144ebbb05802d67b0be20a2d90fde2d8
+  files_modified:
+  - key_manager/ui_dist/unlock-card.html
+  - key_manager/ui_dist/vault.html
+  - tests/test_ui_assets.py
+  - ui/src/styles/tokens.css
+  - ui/src/styles/vault.css
+  - ui/src/vault/cards.ts
+  - ui/src/vault/dialogs.ts
+  - ui/src/vault/main.ts
+  - ui/src/vault/security-dialogs.ts
+  - ui/src/vault/state.test.ts
+  - ui/src/vault/state.ts
+  verification_summary: 'cd ui && npm run typecheck && npm test && npm run build &&
+    cd .. && /Users/mcneillm/Documents/Projects/key-manager-mcp/.venv/bin/python -m
+    pytest -v: ============================= 638 passed in 29.99s ============================='
+  out_of_scope_findings: []
+  escalation_request: null
+  decisions_made: []
+  dead_ends: []
 ---
 
 # WO-08.3 — Upgrade Vault Console to v2 Setup/Migration Wizard, Slot Manager & Bundles
@@ -116,4 +139,32 @@ Upgrade the full Vault Console MCP App (`ui/src/vault/**`, `ui/src/styles/vault.
 ## Completion Report
 <!-- Written by the Tier 3 Worker at task completion -->
 
-_Pending execution._
+### Summary of Changes
+- **Vault Console State & Pure Validators (`ui/src/vault/state.ts`, `ui/src/vault/state.test.ts`):**
+  - Added `vaultSecurity: VaultSecuritySummary | null` and `setupBannerDismissed` to `VaultState`, and `authMode` / `selectedSlotId` to `ServiceCardUiState` with `isVaultTapAvailable`, `isServiceTapEligible`, and `applyCardUnlockFailure` (preserving `ttlPreset`/`customTtl` on tap->password fallback and across 30s background resyncs).
+  - Added pure validators & parsers: `parseAllowedCommandsInput`, `validateVaultInitForm`, `validateVaultMigrateForm`, `validateChangeMasterPasswordForm`, and upgraded `validateAddServiceForm` / `validateImportSecretForm` for Vault v2 passwordless tap encryption, advanced security policies (`lock_on_sleep`, `confirm_each_use`, `allowed_commands`), and vault-managed SSH keys (`ssh_managed_in_vault`).
+  - Expanded `ui/src/vault/state.test.ts` to 18 unit tests covering all new v2 validators, policy parsing, and resync/fallback invariants.
+- **Vault Security Header Pill, Callout Banner & v2 Security Dialogs (`ui/src/vault/main.ts`, `ui/src/vault/security-dialogs.ts`):**
+  - Added live header posture badge (`Vault v2 Not Set Up`, `Legacy v1 (N to migrate)`, `Session Sealed`, or active `Vault v2 · Touch ID / N Keys`), dismissible setup/migration callout banner, and quick actions.
+  - Implemented native `<dialog>` **Initialize Vault v2 / Migrate Legacy v1 Secrets** wizard (Master Password + confirmation, `session_mode` radio cards, optional immediate Touch ID / FIDO2 / Windows Hello enrollment, shared v1 password + expandable per-service override `<details>` with `failed_services` error highlighting).
+  - Implemented native `<dialog>` **Security & Key Slots** manager (slot list enforcing disabled Revoke + `"Required fallback slot"` on the last password slot, inline Master Password revoke confirmation, multi-FIDO2 key enrollment with live `"Touch sensor / Tap security key..."` progress and unavailable provider details, `session_mode` switcher + workday Seal/Unseal controls, and collapsible Change Master Password form).
+- **Service Cards, v2 Add/Import Dialogs & Styles (`ui/src/vault/cards.ts`, `ui/src/vault/dialogs.ts`, `ui/src/styles/vault.css`, `ui/src/styles/tokens.css`):**
+  - Upgraded service cards with v2 policy/metadata pills (`v1 legacy`, `Vault SSH`, `Lock on sleep`, `Confirm each use`, `Allowed cmds`), `"Migrate to v2"` action on v1 cards, and 1-click Tap-to-Unlock / Tap-to-Extend inline drawers with slot selector, TTL picker, and seamless `"Use Master Password"` fallback.
+  - Upgraded `+ Add Service` and `Import Secret` dialogs with passwordless Vault v2 tap encryption, collapsible `<details>` **Advanced Security Policy** controls, and vault-managed SSH key support, following Modern Web Guidance patterns for native `<dialog>`, `<details>`, and form validation.
+  - Ensured every `<input type="password">` clears immediately on submit and on `<dialog>` close, and 30s background resyncs never clobber open dialogs or inline drawers.
+- **Rebuilt Single-File Bundles & Asset Verification (`key_manager/ui_dist/vault.html`, `key_manager/ui_dist/unlock-card.html`, `tests/test_ui_assets.py`):**
+  - Rebuilt both zero-network single-file CSP bundles (`vault.html` 457.66 kB, `unlock-card.html` 406.29 kB) and added `test_built_v2_bundles_include_compiled_v2_tool_bindings_and_no_storage` in `tests/test_ui_assets.py`.
+
+### Verification Results
+- `cd ui && npm run typecheck`: passed (0 errors)
+- `cd ui && npm test`: 4 test files, **53 passed** (18 in `ui/src/vault/state.test.ts`, 13 in `ui/src/unlock-card/state.test.ts`, 12 in `ui/src/shared/ttl.test.ts`, 10 in `ui/src/shared/app-client.test.ts`)
+- `cd ui && npm run build`: built `key_manager/ui_dist/vault.html` (457.66 kB) and `key_manager/ui_dist/unlock-card.html` (406.29 kB)
+- `pytest -v`: **638 passed** in 30.53s
+
+### Distillation
+- **decisions_made:**
+  - Separated Vault v2 Setup/Migration and Security & Key Slots dialogs into a dedicated module `ui/src/vault/security-dialogs.ts` mounted under its own sub-container (`#vault-security-dialogs`) inside `#vault-dialogs` so service CRUD dialogs and security dialogs never overwrite each other's DOM nodes.
+  - Kept optional policy fields (`lock_on_sleep`, `confirm_each_use`, `allowed_commands`, `ssh_managed_in_vault`) omitted from `validateAddServiceForm` output when undefined/empty to preserve 100% backward compatibility with existing v1 payloads and unit tests.
+  - Shared a single encryption fieldset between `secret` and vault-managed `ssh` (`ssh_managed_in_vault`) in the Add Service dialog so sensitive DOM inputs are cleared through one centralized path on type switch, submit, and dialog close.
+  - Applied Modern Web Guidance native `<dialog>` (no redundant `role="dialog"`/`aria-modal`, `returnValue` reset on close, `overscroll-behavior: contain`), `<details>`/`<summary>` disclosure controls (no headings inside `<summary>`, CSS `::before` rotating marker with `prefers-reduced-motion` guard), and accessible form validation (`aria-invalid` + `aria-describedby` + focus routing).
+- **dead_ends:** None encountered; typecheck, Vitest, Vite single-file builds, and pytest all passed on the first run.
