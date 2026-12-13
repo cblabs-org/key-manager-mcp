@@ -1,8 +1,16 @@
-"""MCP server for key-manager — agent-facing and MCP App tools.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/server.py
 
-Exposes tools that let the agent discover, check, and use credentials
-without ever seeing the key material, plus capability-gated MCP App tools
-and ``ui://`` HTML resources for interactive vault management.
+MCP server for Key Manager providing model-facing credential discovery and
+zero-leakage proxy execution tools, capability-gated ``km_app_*`` tools, and
+``ui://`` HTML resource handlers for interactive Vault Console and unlock cards.
+
+Exported API Summary:
+  - mcp, list_credentials, credential_status, request_unlock, open_vault: Core MCP discovery/UI tools.
+  - authenticated_request, run_with_credential, ssh_command: Proxy execution tools.
+  - km_app_state, km_app_unlock, km_app_lock, km_app_add_service, km_app_import_secret, km_app_remove_service, km_app_resign_manifest, km_app_vault_init, km_app_vault_migrate, km_app_vault_session, km_app_slot_enroll, km_app_slot_revoke, km_app_change_master_password: App-only tools.
 """
 
 from __future__ import annotations

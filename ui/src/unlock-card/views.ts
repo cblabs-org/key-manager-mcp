@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/unlock-card/views.ts
+ * Description: Zero-innerHTML state views (`loading`, `locked`, `unlocked`, `unknown`,
+ *              `cancelled`, `error`) and 1s countdown DOM updater for Unlock Card.
+ * Exported API: renderUnlockCard, tickUnlockCardDom, UnlockCardCallbacks
+ */
+
 import { clearElement, el } from "../shared/dom";
 import {
   computeProgressRatio,

@@ -1,8 +1,15 @@
-"""Cross-platform OS security primitives for Key Manager.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/platform_sec.py
 
-Provides in-place mutable buffer zeroing, best-effort POSIX core-dump
-suppression, restrictive directory/file permissions (POSIX chmod 0o700/0o600
-and Windows user-only icacls ACLs), and crash-safe atomic file writes.
+Cross-platform OS security primitives: mutable secret buffer zeroing, best-effort POSIX
+core-dump suppression, restrictive POSIX permissions / Windows SID-based ``icacls`` ACLs,
+and crash-safe atomic file writes.
+
+Exported API Summary:
+  - zero_bytes, disable_core_dumps: Memory wiping and process dump hardening.
+  - secure_mkdir, secure_chmod_file, atomic_write_bytes: Cross-platform ACL and atomic I/O helpers.
 """
 
 from __future__ import annotations

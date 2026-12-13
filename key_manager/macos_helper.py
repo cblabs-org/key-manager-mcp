@@ -1,19 +1,22 @@
-"""On-demand builder, SHA-256 integrity verifier and stdin/stdout JSON runner
-for the native macOS Touch ID & Keychain helper (``km-darwin-auth``).
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/macos_helper.py
+
+On-demand compiler, ``codesign`` runtime signer, SHA-256 integrity verifier, and
+stdin/stdout JSON runner for the native macOS Touch ID helper (``km-darwin-auth``).
 
 Security properties:
 
-* Key shares travel exclusively over stdin/stdout JSON pipes. The helper is
-  always executed with ``argv == [helper_path]`` (zero flags) and no secret
-  environment variables.
-* The compiled helper lives in ``~/.key-manager/bin`` (``0o700``) next to a
-  ``km-darwin-auth.sha256`` sidecar (``0o600``) recording both the Swift source
-  digest and the compiled binary digest, so stale sources *and* tampered
-  binaries trigger an automatic rebuild.
-* Compilation always targets a fresh temporary inode that is atomically
-  ``os.replace()``-d into place, so Apple Silicon ``amfid`` vnode signature
-  caching never SIGKILLs an overwritten Mach-O.
-* Error messages never contain request shares or raw helper stdout.
+* Key shares travel exclusively over stdin/stdout JSON pipes with ``argv == [helper_path]``.
+* Compiled binaries in ``~/.key-manager/bin`` (``0o700``) carry a ``km-darwin-auth.sha256``
+  sidecar (``0o600``) recording source + binary digests so stale or tampered binaries rebuild.
+* Atomic ``os.replace()`` on fresh temp inodes prevents Apple Silicon ``amfid`` vnode cache crashes.
+* Error messages never include key shares or raw helper stdout.
+
+Exported API Summary:
+  - HelperBuildError, HelperExecutionError, HelperTimeoutError: Helper build and IPC exceptions.
+  - ensure_macos_helper, invoke_macos_helper: Build/verify and execute the native Swift helper.
 """
 
 from __future__ import annotations

@@ -1,8 +1,16 @@
-"""User-facing CLI for key-manager.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/cli.py
 
-All password prompts use getpass — passwords never echo to terminal,
-never pass through the agent. This CLI communicates with the running
-MCP server via an authenticated local IPC socket.
+User-facing terminal CLI for `key-manager`. All password and secret prompts use
+``getpass`` directly on the user's terminal and communicate with the running MCP server
+over authenticated local IPC.
+
+Exported API Summary:
+  - build_parser, main: CLI argument parser and entrypoint.
+  - cmd_init, cmd_migrate, cmd_slot, cmd_passwd, cmd_resign_manifest: Vault v2 lifecycle commands.
+  - cmd_status, cmd_add, cmd_import, cmd_unlock, cmd_lock, cmd_encrypt, cmd_generate, cmd_remove: Daily credential commands.
 """
 
 from __future__ import annotations

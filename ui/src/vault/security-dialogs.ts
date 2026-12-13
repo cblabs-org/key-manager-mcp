@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/security-dialogs.ts
+ * Description: Modal wizards for Vault v2 initialization, legacy v1 migration,
+ *              slot enrollment/revocation, session mode switching, and password rotation.
+ * Exported API: createVaultSecurityDialogs, VaultSecurityDialogsCallbacks, VaultSecurityDialogsController
+ */
+
 import { clearElement, el } from "../shared/dom";
 import type {
   ChangeMasterPasswordInput,

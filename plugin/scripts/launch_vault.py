@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Cross-platform stdio launcher for ``key_manager.server``.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: plugin/scripts/launch_vault.py
 
-Stdlib-only launcher that locates the repository or installed Python
-environment across macOS, Linux, and Windows and launches
-``key_manager.server`` over clean stdio without writing any diagnostic
-output to ``stdout``.
+Stdlib-only cross-platform stdio launcher for ``key_manager.server``. Discovers
+verified Key Manager ``.venv`` or installed CLI environments across macOS, Linux,
+and Windows without emitting non-protocol output to ``stdout``.
+
+Exported API Summary:
+  - resolve_launch_command, venv_python_candidates, python_has_key_manager, main: Launcher helpers and CLI entrypoint.
 """
 
 from __future__ import annotations

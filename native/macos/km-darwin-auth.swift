@@ -1,14 +1,12 @@
-// km-darwin-auth — Key Manager macOS Touch ID & Keychain helper.
-//
-// Protocol: a single JSON request object is read from stdin (<= 64 KiB) and a
-// single JSON response object is written to stdout. Key shares NEVER travel on
-// argv or environment variables. The only accepted CLI argument is the
-// read-only `--version` flag.
-//
-// Build (performed on demand by key_manager/macos_helper.py):
-//   /usr/bin/swiftc -O -module-cache-path <dir> km-darwin-auth.swift -o km-darwin-auth
-//
-// Imports are restricted to Apple system frameworks.
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: native/macos/km-darwin-auth.swift
+ * Description: Native macOS Touch ID & Keychain split-key helper executable communicating
+ *              strictly via single-shot stdin/stdout JSON (no shares in argv or env).
+ * Supported Actions: probe, enroll, store-share, request-tap, load-session, delete
+ */
 
 import Foundation
 import LocalAuthentication

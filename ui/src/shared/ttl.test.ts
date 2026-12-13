@@ -323,14 +323,14 @@ describe("App client payload & URI helpers", () => {
   });
 
   it("normalizes local file paths and file:// URIs", () => {
-    expect(toFileUri("/Users/mcneillm/.key-manager/manifest.yaml")).toBe(
-      "file:///Users/mcneillm/.key-manager/manifest.yaml",
+    expect(toFileUri("/Users/test/.key-manager/manifest.yaml")).toBe(
+      "file:///Users/test/.key-manager/manifest.yaml",
     );
-    expect(toFileUri("/Users/mcneillm/my vault/manifest.yaml")).toBe(
-      "file:///Users/mcneillm/my%20vault/manifest.yaml",
+    expect(toFileUri("/Users/test/my vault/manifest.yaml")).toBe(
+      "file:///Users/test/my%20vault/manifest.yaml",
     );
-    expect(toFileUri("file:///Users/mcneillm/.key-manager/manifest.yaml")).toBe(
-      "file:///Users/mcneillm/.key-manager/manifest.yaml",
+    expect(toFileUri("file:///Users/test/.key-manager/manifest.yaml")).toBe(
+      "file:///Users/test/.key-manager/manifest.yaml",
     );
     expect(toFileUri("relative/path.yaml")).toBeNull();
     expect(toFileUri("   ")).toBeNull();

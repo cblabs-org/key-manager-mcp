@@ -1,13 +1,16 @@
-"""In-memory credential store with TTL enforcement and Unix socket IPC.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/store.py
 
-Decrypted credentials are held in memory only — never written to disk.
-A background reaper thread clears expired entries. A Unix domain socket
-allows the CLI to communicate with the running MCP server to load/unload
-credentials.
+Thread-safe in-memory credential store with 7-day bounded TTL reaper, authenticated
+local socket/TCP IPC (``SocketServer`` / ``SocketClient``), rate limiting, secret output
+scrubbing, and ``0o600`` rotated ``audit.jsonl`` logging.
 
-Socket protocol: JSON-line messages over a Unix domain socket.
-Request:  {"action": "load", "service": "hermes", "value": "<base64>", "ttl": 14400}
-Response: {"ok": true} or {"ok": false, "error": "..."}
+Exported API Summary:
+  - CredentialEntry, CredentialStore, SocketServer, SocketClient: Core store and authenticated IPC classes.
+  - UnlockRateLimiter, AuditEvent, AuditLog, scrub_secrets: Rate-limiting, auditing, and redaction helpers.
+  - parse_duration, format_duration, MAX_TTL_SECONDS: Bounded TTL parsing and formatting.
 """
 
 from __future__ import annotations

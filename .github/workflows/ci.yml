@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  ui:
+    name: UI Typecheck, Test & Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install UI dependencies
+        working-directory: ui
+        run: npm ci
+
+      - name: Typecheck, test, and build singlefile bundles
+        working-directory: ui
+        run: |
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Ensure committed UI bundles match source
+        run: git diff --exit-code key_manager/ui_dist/
+
+  python:
+    name: Python Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . "pytest>=9.1.1"
+
+      - name: Run pytest suite
+        run: python -m pytest -v
+
+      - name: Validate plugin bundle
+        run: python scripts/install_plugin.py --skip-agy --dry-run
+
+      - name: Verify macOS helper compilation and probe
+        if: runner.os == 'macOS'
+        run: |
+          TMP_DIR="$RUNNER_TEMP/km-bin"
+          mkdir -p "$TMP_DIR"
+          python scripts/build_macos_helper.py --bin-dir "$TMP_DIR" --probe --json
+          codesign -dv "$TMP_DIR/km-darwin-auth" 2>&1
+          rm -rf "$TMP_DIR"

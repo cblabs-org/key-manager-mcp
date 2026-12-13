@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/audit-table.ts
+ * Description: Accessible sanitized Activity Log table and filter toolbar for
+ *              the Key Manager Vault Console.
+ * Exported API: renderAuditTableView, AuditViewCallbacks
+ */
+
 import { clearElement, el } from "../shared/dom";
 import type { AuditEvent } from "../shared/types";
 import {
