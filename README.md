@@ -21,7 +21,7 @@ Agents discover configured services, request time-bounded unlocks through an iso
 ### 2. Install & Connect
 
 ```bash
-git clone https://github.com/matthewmcneill/key-manager-mcp.git
+git clone https://github.com/cblabs-org/key-manager-mcp.git
 cd key-manager-mcp
 uv sync
 ```

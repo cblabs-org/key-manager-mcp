@@ -79,23 +79,24 @@ class TestPlatformSec:
     def test_disable_core_dumps_posix_and_mocked_windows(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Mock resource.setrlimit so we don't permanently alter pytest's own process limits if restricted
-        import resource
+        if os.name != "nt":
+            # Mock resource.setrlimit so we don't permanently alter pytest's own process limits if restricted
+            import resource
 
-        calls: list[tuple[int, tuple[int, int]]] = []
+            calls: list[tuple[int, tuple[int, int]]] = []
 
-        def fake_setrlimit(res: int, limits: tuple[int, int]) -> None:
-            calls.append((res, limits))
+            def fake_setrlimit(res: int, limits: tuple[int, int]) -> None:
+                calls.append((res, limits))
 
-        monkeypatch.setattr(resource, "setrlimit", fake_setrlimit)
-        assert disable_core_dumps() is True
-        assert calls == [(resource.RLIMIT_CORE, (0, 0))]
+            monkeypatch.setattr(resource, "setrlimit", fake_setrlimit)
+            assert disable_core_dumps() is True
+            assert calls == [(resource.RLIMIT_CORE, (0, 0))]
 
-        def denied_setrlimit(res: int, limits: tuple[int, int]) -> None:
-            raise OSError("sandbox denied setrlimit")
+            def denied_setrlimit(res: int, limits: tuple[int, int]) -> None:
+                raise OSError("sandbox denied setrlimit")
 
-        monkeypatch.setattr(resource, "setrlimit", denied_setrlimit)
-        assert disable_core_dumps() is False
+            monkeypatch.setattr(resource, "setrlimit", denied_setrlimit)
+            assert disable_core_dumps() is False
 
         with monkeypatch.context() as mp:
             mp.setattr(os, "name", "nt")
@@ -106,12 +107,14 @@ class TestPlatformSec:
     ) -> None:
         sec_dir = secure_mkdir(tmp_path / "secure_dir", 0o700)
         assert sec_dir.is_dir()
-        assert stat.S_IMODE(sec_dir.stat().st_mode) == 0o700
+        if os.name != "nt":
+            assert stat.S_IMODE(sec_dir.stat().st_mode) == 0o700
 
         sec_file = sec_dir / "secret.bin"
         atomic_write_bytes(sec_file, bytearray(b"payload"), 0o600)
         assert sec_file.read_bytes() == b"payload"
-        assert stat.S_IMODE(sec_file.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(sec_file.stat().st_mode) == 0o600
 
         # Simulate Windows (`os.name == "nt"`) and verify `icacls` invocations use resolved SID
         icacls_calls: list[list[str]] = []

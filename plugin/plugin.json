@@ -6,7 +6,7 @@
   "logo": "assets/logo.svg",
   "repository": {
     "type": "git",
-    "url": "https://github.com/matthewmcneill/key-manager-mcp"
+    "url": "https://github.com/cblabs-org/key-manager-mcp"
   },
   "suggestedPrompts": [
     "Open the Key Manager vault console to manage credentials, key slots, and audit logs",

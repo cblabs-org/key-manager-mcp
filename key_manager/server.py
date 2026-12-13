@@ -1,5 +1,5 @@
 """Key Manager MCP (c) 2026 CB Labs
-https://github.com/matthewmcneill/key-manager-mcp
+https://github.com/cblabs-org/key-manager-mcp
 SPDX-License-Identifier: Apache-2.0
 Module: key_manager/server.py
 
@@ -49,7 +49,12 @@ from key_manager.manifest import (
     ServiceConfig,
     ServiceType,
 )
-from key_manager.platform_sec import disable_core_dumps, secure_mkdir, zero_bytes
+from key_manager.platform_sec import (
+    disable_core_dumps,
+    secure_chmod_file,
+    secure_mkdir,
+    zero_bytes,
+)
 from key_manager.providers import (
     ProviderError,
     ProviderRegistry,
@@ -960,19 +965,18 @@ async def _enforce_confirm_each_use(
 def _is_untrusted_exec_path(resolved: Path) -> bool:
     """Return True if *resolved* resides in a temp/cwd directory or is world-writable."""
     try:
-        resolved_str = str(resolved)
-        tmp_roots = {
-            os.path.realpath("/tmp"),
-            os.path.realpath("/var/tmp"),
-            os.path.realpath(tempfile.gettempdir()),
-        }
-        cwd_real = os.path.realpath(os.getcwd())
+        resolved_str = os.path.normcase(os.path.realpath(str(resolved)))
+        raw_roots = [tempfile.gettempdir()]
+        if os.name != "nt":
+            raw_roots.extend(["/tmp", "/var/tmp"])
+        tmp_roots = {os.path.normcase(os.path.realpath(root)) for root in raw_roots}
+        cwd_real = os.path.normcase(os.path.realpath(os.getcwd()))
         for root in tmp_roots:
             if resolved_str == root or resolved_str.startswith(root + os.sep):
                 return True
         if resolved_str.startswith(cwd_real + os.sep):
             return True
-        if resolved.exists():
+        if os.name != "nt" and resolved.exists():
             mode = resolved.stat().st_mode
             if mode & stat.S_IWOTH:
                 return True
@@ -985,7 +989,7 @@ def _is_untrusted_exec_path(resolved: Path) -> bool:
 
 
 def _resolve_allowed_command(exe: str, allowed_cmds: list[str]) -> str | None:
-    """Verify leading executable token against ``allowed_commands`` and return pinned exec target."""
+    """Verify leading executable token against ``allowed_commands`` patterns."""
     exe_path = Path(exe)
     for pattern in allowed_cmds:
         if "/" in pattern or "\\" in pattern:
@@ -994,7 +998,7 @@ def _resolve_allowed_command(exe: str, allowed_cmds: list[str]) -> str | None:
                 resolved_pat = Path(pattern).expanduser().resolve()
             except OSError:
                 continue
-            if resolved_exe == resolved_pat:
+            if os.path.normcase(str(resolved_exe)) == os.path.normcase(str(resolved_pat)):
                 return str(resolved_exe)
         else:
             resolved_which = shutil.which(pattern)
@@ -1009,7 +1013,9 @@ def _resolve_allowed_command(exe: str, allowed_cmds: list[str]) -> str | None:
                     return str(trusted_path)
                 if exe_path.is_absolute():
                     try:
-                        if exe_path.expanduser().resolve() == trusted_path:
+                        if os.path.normcase(
+                            str(exe_path.expanduser().resolve())
+                        ) == os.path.normcase(str(trusted_path)):
                             return str(trusted_path)
                     except OSError:
                         continue
@@ -1890,10 +1896,13 @@ async def ssh_command(
         if pubkeys:
             fd, tmp_name = tempfile.mkstemp(prefix="km-ssh-pub-", suffix=".pub")
             try:
-                os.fchmod(fd, 0o600)
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write("\n".join(pubkeys) + "\n")
                 tmp_pub_path = Path(tmp_name)
+                if os.name == "nt":
+                    secure_chmod_file(tmp_pub_path, 0o600)
                 ssh_cmd.extend(["-o", "IdentitiesOnly=yes", "-i", str(tmp_pub_path)])
             except Exception:
                 try:

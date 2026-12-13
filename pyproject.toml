@@ -32,9 +32,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/matthewmcneill/key-manager-mcp"
-Repository = "https://github.com/matthewmcneill/key-manager-mcp"
-Issues = "https://github.com/matthewmcneill/key-manager-mcp/issues"
+Homepage = "https://github.com/cblabs-org/key-manager-mcp"
+Repository = "https://github.com/cblabs-org/key-manager-mcp"
+Issues = "https://github.com/cblabs-org/key-manager-mcp/issues"
 
 [project.scripts]
 key-manager = "key_manager.cli:main"

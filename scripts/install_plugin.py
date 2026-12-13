@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Key Manager MCP (c) 2026 CB Labs
-https://github.com/matthewmcneill/key-manager-mcp
+https://github.com/cblabs-org/key-manager-mcp
 SPDX-License-Identifier: Apache-2.0
 Module: scripts/install_plugin.py
 
@@ -61,7 +61,10 @@ def _unique_backup_path(target_path: Path, timestamp: str | None = None) -> Path
 
 def _resolve_symlink_target(link_path: Path) -> Path:
     """Resolve a symlink's target relative to its parent directory."""
-    raw_target = Path(os.readlink(link_path))
+    raw_str = os.readlink(link_path)
+    if os.name == "nt" and raw_str.startswith("\\\\?\\"):
+        raw_str = raw_str[4:]
+    raw_target = Path(raw_str)
     if raw_target.is_absolute():
         return raw_target.resolve()
     return (link_path.parent / raw_target).resolve()
@@ -79,8 +82,15 @@ def _atomic_symlink(target: Path, link_path: Path) -> None:
     tmp_path = Path(tmp_name)
     try:
         tmp_path.unlink()
-        tmp_path.symlink_to(target)
-        os.replace(tmp_path, link_path)
+        tmp_path.symlink_to(target, target_is_directory=target.is_dir())
+        try:
+            os.replace(tmp_path, link_path)
+        except PermissionError:
+            if os.name == "nt" and link_path.is_symlink():
+                link_path.unlink()
+                os.replace(tmp_path, link_path)
+            else:
+                raise
     except Exception:
         if os.path.lexists(tmp_path):
             tmp_path.unlink()
@@ -486,7 +496,7 @@ def install_plugin_link(
         return f"[dry-run] Would create plugin symlink: {target_dir} -> {resolved_source}"
 
     target_dir.parent.mkdir(parents=True, exist_ok=True)
-    target_dir.symlink_to(resolved_source)
+    target_dir.symlink_to(resolved_source, target_is_directory=True)
     return f"Created plugin symlink: {target_dir} -> {resolved_source}"
 
 
@@ -621,7 +631,8 @@ def ensure_cli_symlink(
 def _write_backup_bytes(backup_path: Path, raw_bytes: bytes, mode: int) -> None:
     """Create a new backup file exclusively with exact original bytes and mode."""
     initial_mode = mode if (mode & 0o200) else 0o600
-    fd = os.open(backup_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, initial_mode)
+    open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(backup_path, open_flags, initial_mode)
     try:
         view = memoryview(raw_bytes)
         while view:

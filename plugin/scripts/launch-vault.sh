@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Key Manager MCP (c) 2026 CB Labs
-# https://github.com/matthewmcneill/key-manager-mcp
+# https://github.com/cblabs-org/key-manager-mcp
 # SPDX-License-Identifier: Apache-2.0
 # Module: plugin/scripts/launch-vault.sh
 # Description: POSIX stdio wrapper delegating cleanly to launch_vault.py (or falling back

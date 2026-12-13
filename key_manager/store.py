@@ -1,5 +1,5 @@
 """Key Manager MCP (c) 2026 CB Labs
-https://github.com/matthewmcneill/key-manager-mcp
+https://github.com/cblabs-org/key-manager-mcp
 SPDX-License-Identifier: Apache-2.0
 Module: key_manager/store.py
 
@@ -513,7 +513,8 @@ class AuditLog:
                 os.replace(self.log_path, rotated)
                 secure_chmod_file(rotated, 0o600)
             line = (json.dumps(event.to_dict()) + "\n").encode("utf-8")
-            fd = os.open(self.log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            open_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+            fd = os.open(self.log_path, open_flags, 0o600)
             try:
                 os.write(fd, line)
             finally:
@@ -626,7 +627,7 @@ class SocketServer:
                 f"Unsupported IPC transport {transport!r}; expected 'auto', 'unix', or 'tcp'"
             )
         resolved_transport = (
-            ("unix" if hasattr(socket, "AF_UNIX") else "tcp")
+            ("unix" if (os.name != "nt" and hasattr(socket, "AF_UNIX")) else "tcp")
             if transport == "auto"
             else transport
         )

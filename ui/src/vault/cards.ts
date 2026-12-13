@@ -1,6 +1,6 @@
 /*
  * Key Manager MCP (c) 2026 CB Labs
- * https://github.com/matthewmcneill/key-manager-mcp
+ * https://github.com/cblabs-org/key-manager-mcp
  * SPDX-License-Identifier: Apache-2.0
  * Module: ui/src/vault/cards.ts
  * Description: Vault Console service card renderer, signature-diff DOM updater,

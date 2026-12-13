@@ -353,15 +353,19 @@ class TestManifestHardening:
         manifest.add_service(ServiceConfig(name="svc", type=ServiceType.SECRET))
         manifest.save()
 
-        assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
-        assert stat.S_IMODE(manifest_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
+            assert stat.S_IMODE(manifest_path.stat().st_mode) == 0o600
+        assert manifest_path.is_file()
 
         nested_path = tmp_path / "fresh-sub" / "manifest.yaml"
         nested = Manifest(path=nested_path)
         nested.add_service(ServiceConfig(name="svc", type=ServiceType.SECRET))
         nested.save()
-        assert stat.S_IMODE(nested_path.parent.stat().st_mode) == 0o700
-        assert stat.S_IMODE(nested_path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(nested_path.parent.stat().st_mode) == 0o700
+            assert stat.S_IMODE(nested_path.stat().st_mode) == 0o600
+        assert nested_path.is_file()
 
     def test_atomic_save_preserves_existing_on_failure(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

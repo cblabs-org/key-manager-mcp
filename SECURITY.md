@@ -27,6 +27,6 @@ Security fixes are maintained for the current `1.0.x` release line:
 Please **do not** open a public GitHub issue for suspected security vulnerabilities.
 
 Instead, report security issues privately via GitHub Security Advisories at:
-<https://github.com/matthewmcneill/key-manager-mcp/security/advisories/new>
+<https://github.com/cblabs-org/key-manager-mcp/security/advisories/new>
 
 Include a clear description, affected components/versions, reproduction steps or proof-of-concept, and impact assessment. You can expect an initial acknowledgement within 72 hours.

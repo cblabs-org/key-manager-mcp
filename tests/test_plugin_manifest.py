@@ -125,7 +125,8 @@ def test_plugin_mcp_config_and_launcher():
         assert script_path.is_relative_to(PLUGIN_DIR.resolve())
         assert script_path.is_file(), f"Missing plugin script: {script_path}"
         assert os.access(script_path, os.X_OK), f"Plugin script not executable: {script_path}"
-        assert stat.S_IMODE(script_path.stat().st_mode) & stat.S_IXUSR
+        if os.name != "nt":
+            assert stat.S_IMODE(script_path.stat().st_mode) & stat.S_IXUSR
 
 
 def test_plugin_rules_agents_md_contract():
@@ -295,7 +296,7 @@ def test_install_plugin_link_symlink_lifecycle(tmp_path: Path):
     other_dir = tmp_path / "stale_target"
     other_dir.mkdir()
     target.unlink()
-    target.symlink_to(other_dir)
+    target.symlink_to(other_dir, target_is_directory=True)
     assert target.resolve() == other_dir.resolve()
 
     dry_update_msg = install_plugin.install_plugin_link(source, target, dry_run=True)
@@ -449,9 +450,10 @@ def test_migrate_mcp_config_removes_key_manager_preserves_siblings_and_mode(tmp_
     assert backup_path.is_file()
     assert backup_path.name.startswith("mcp_config.json.bak.")
     assert backup_path.read_bytes() == original_bytes
-    assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(backup_path.stat().st_mode) == 0o600
 
-    assert stat.S_IMODE(mcp_cfg.stat().st_mode) == 0o600
+        assert stat.S_IMODE(mcp_cfg.stat().st_mode) == 0o600
     updated = json.loads(mcp_cfg.read_text(encoding="utf-8"))
     assert updated["customSetting"] == "preserve-me"
     assert "key-manager" not in updated["mcpServers"]
@@ -523,6 +525,10 @@ def test_main_dry_run_and_isolated_install(
     mcp_cfg.write_bytes(orig_payload)
     mcp_cfg.chmod(0o600)
 
+    expected_bin_link = bin_dir / (
+        "key-manager.exe" if sys.platform == "win32" else "key-manager"
+    )
+
     rc_dry = install_plugin.main(
         [
             "--dry-run",
@@ -541,7 +547,7 @@ def test_main_dry_run_and_isolated_install(
     out_dry = capsys.readouterr().out
     assert "Dry-run complete" in out_dry
     assert not os.path.lexists(target_dir)
-    assert not os.path.lexists(bin_dir / "key-manager")
+    assert not os.path.lexists(expected_bin_link)
     assert mcp_cfg.read_bytes() == orig_payload
     assert list(mcp_cfg.parent.glob("mcp_config.json.bak.*")) == []
 
@@ -562,8 +568,8 @@ def test_main_dry_run_and_isolated_install(
     out_live = capsys.readouterr().out
     assert "Installation complete." in out_live
     assert target_dir.is_symlink() and target_dir.resolve() == fake_bundle.resolve()
-    assert (bin_dir / "key-manager").is_symlink()
-    assert (bin_dir / "key-manager").resolve() == fake_cli.resolve()
+    assert expected_bin_link.is_symlink()
+    assert expected_bin_link.resolve() == fake_cli.resolve()
     migrated = json.loads(mcp_cfg.read_text(encoding="utf-8"))
     assert "key-manager" not in migrated["mcpServers"]
     assert "postgres" in migrated["mcpServers"]
@@ -593,7 +599,8 @@ def test_plugin_version_and_v2_rules_and_launcher_executable():
     launcher = PLUGIN_DIR / "scripts" / "launch_vault.py"
     assert launcher.is_file()
     assert os.access(launcher, os.X_OK)
-    assert stat.S_IMODE(launcher.stat().st_mode) & stat.S_IXUSR
+    if os.name != "nt":
+        assert stat.S_IMODE(launcher.stat().st_mode) & stat.S_IXUSR
 
     sh_launcher = PLUGIN_DIR / "scripts" / "launch-vault.sh"
     assert sh_launcher.is_file()

@@ -185,10 +185,12 @@ class TestAddSshKeyWithAskpass:
         assert observed["askpass_require"] == "force"
         assert observed["passphrase_env"] == passphrase
         assert observed["display"]
-        assert observed["dir_mode"] == 0o700
-        assert observed["script_mode"] == 0o700
+        if os.name != "nt":
+            assert observed["dir_mode"] == 0o700
+            assert observed["script_mode"] == 0o700
         assert passphrase not in str(observed["script_text"])
-        assert "$KM_SSH_PASSPHRASE" in str(observed["script_text"])
+        expected_var_ref = "!KM_SSH_PASSPHRASE!" if os.name == "nt" else "$KM_SSH_PASSPHRASE"
+        assert expected_var_ref in str(observed["script_text"])
 
         # Cleaned up in finally
         assert not Path(observed["script_path"]).exists()  # type: ignore[arg-type]
@@ -390,6 +392,10 @@ class TestAddSshKeyFromMemory:
 class TestPrivateSshAgentUnit:
     """Mocked unit tests for PrivateSshAgent isolation and guardrails."""
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="Unix domain socket overwrite guard is POSIX-only",
+    )
     def test_refuses_to_overwrite_non_socket_regular_file(self, tmp_path: Path):
         # Test both a short (<100 byte) path and a deep (>100 byte) path
         with ssh.tempfile.TemporaryDirectory(prefix="km-test-", dir="/tmp") as short_dir:
@@ -567,7 +573,7 @@ class TestPrivateSshAgentUnit:
 
 
 @pytest.mark.skipif(
-    shutil.which("ssh-agent") is None or shutil.which("ssh-keygen") is None,
+    os.name == "nt" or shutil.which("ssh-agent") is None or shutil.which("ssh-keygen") is None,
     reason="ssh-agent or ssh-keygen not available",
 )
 class TestPrivateSshAgentIntegration:

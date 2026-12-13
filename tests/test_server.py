@@ -7,6 +7,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 from types import SimpleNamespace
 from typing import Any
@@ -1294,7 +1295,9 @@ def test_startup_enforces_0700_permissions_on_key_manager_dir(tmp_path, monkeypa
     monkeypatch.setattr(store, "start_reaper", lambda: None)
 
     server._startup()
-    assert (km_dir.stat().st_mode & 0o777) == 0o700
+    assert km_dir.is_dir()
+    if os.name != "nt":
+        assert (km_dir.stat().st_mode & 0o777) == 0o700
 
 
 def test_authenticated_request_allows_relative_and_same_origin_url(
@@ -1882,13 +1885,13 @@ def test_run_with_credential_allowed_commands_enforces_shell_false_and_blocks_sp
     ok_abs = json.loads(
         asyncio.run(
             server.run_with_credential(
-                "curl-only", "/usr/bin/curl -I https://api.example.com"
+                "curl-only", f"{shlex.quote(expected_curl)} -I https://api.example.com"
             )
         )
     )
     assert ok_abs["exit_code"] == 0
     assert captured[-1] == (
-        ["/usr/bin/curl", "-I", "https://api.example.com"],
+        [expected_curl, "-I", "https://api.example.com"],
         False,
     )
 
@@ -3116,9 +3119,13 @@ def test_run_with_credential_direct_exec_default_allow_shell_opt_in_and_tmp_bloc
     # 3. Bare command resolving via PATH into temp/cwd is blocked by untrusted path check
     tmp_bin_dir = isolated_server.km_dir.parent / "untrusted_bin"
     tmp_bin_dir.mkdir(exist_ok=True)
-    spoof_bin = tmp_bin_dir / "spoof-curl"
-    spoof_bin.write_text("#!/bin/sh\necho pwned\n", encoding="utf-8")
-    spoof_bin.chmod(0o755)
+    if os.name == "nt":
+        spoof_bin = tmp_bin_dir / "spoof-curl.cmd"
+        spoof_bin.write_text("@echo pwned\r\n", encoding="utf-8")
+    else:
+        spoof_bin = tmp_bin_dir / "spoof-curl"
+        spoof_bin.write_text("#!/bin/sh\necho pwned\n", encoding="utf-8")
+        spoof_bin.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     res_tmp = json.loads(
         asyncio.run(server.run_with_credential("tmp-svc", "spoof-curl --version"))
@@ -3273,6 +3280,8 @@ def test_ssh_command_pins_ephemeral_public_key_and_disables_forwarding(
 
     def _fake_ssh(cmd, **_kw):
         nonlocal observed_pub_mode
+        if isinstance(cmd, list) and cmd and cmd[0] in ("whoami", "icacls"):
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
         observed_cmd.extend(cmd)
         idx = cmd.index("-i")
         pub_file = Path(cmd[idx + 1])
@@ -3287,6 +3296,7 @@ def test_ssh_command_pins_ephemeral_public_key_and_disables_forwarding(
     assert "IdentitiesOnly=yes" in observed_cmd
     assert "ForwardAgent=no" in observed_cmd
     assert "ClearAllForwardings=yes" in observed_cmd
-    assert observed_pub_mode == 0o600
+    if os.name != "nt":
+        assert observed_pub_mode == 0o600
     pub_idx = observed_cmd.index("-i")
     assert not Path(observed_cmd[pub_idx + 1]).exists()

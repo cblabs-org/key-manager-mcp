@@ -221,7 +221,11 @@ class TestSocketIPC:
         # Use /tmp for the socket — macOS has a 104-byte AF_UNIX path limit
         # and pytest's tmp_path is often too long.
         import tempfile
-        sock_fd, sock_file = tempfile.mkstemp(prefix="km_", suffix=".sock", dir="/tmp")
+        sock_fd, sock_file = tempfile.mkstemp(
+            prefix="km_",
+            suffix=".sock",
+            dir="/tmp" if os.name != "nt" else None,
+        )
         os.close(sock_fd)
         os.unlink(sock_file)  # SocketServer will create it
         sock_path = Path(sock_file)
@@ -286,6 +290,10 @@ class TestSocketIPC:
         assert store.get_value("svc") == b"the-secret"
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="AF_UNIX socket hardening tests are POSIX-only; Windows uses loopback TCP IPC",
+)
 class TestSocketHardening:
     """Tests for socket permissions, timeouts, validation, and stale/live checks."""
 
@@ -691,6 +699,10 @@ class TestAuthenticatedCrossPlatformIPC:
         finally:
             sock.close()
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="AF_UNIX descriptor test is POSIX-only; TCP descriptor tested separately",
+    )
     def test_canonical_sock_path_creates_ipc_token_and_json_and_cleans_up(self):
         with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
             km_dir = Path(tmpdir) / ".key-manager"
@@ -718,6 +730,10 @@ class TestAuthenticatedCrossPlatformIPC:
             assert not (km_dir / "ipc.token").exists()
             assert not (km_dir / "ipc.json").exists()
 
+    @pytest.mark.skipif(
+        os.name == "nt",
+        reason="Uses raw AF_UNIX frames; TCP auth tested separately",
+    )
     def test_mutating_actions_reject_missing_or_wrong_token(self):
         assert MUTATING_IPC_ACTIONS == frozenset({"load", "unload", "unload_all"})
         with tempfile.TemporaryDirectory(prefix="km_", dir="/tmp") as tmpdir:
@@ -869,9 +885,11 @@ class TestAuthenticatedCrossPlatformIPC:
                 detail="200 OK",
             )
         assert log_file.is_file()
-        assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
         backup = tmp_path / "audit.jsonl.1"
         assert backup.is_file()
-        assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert stat.S_IMODE(backup.stat().st_mode) == 0o600
         lines = log_file.read_text(encoding="utf-8").strip().splitlines()
         assert all("service" in json.loads(line) for line in lines)
