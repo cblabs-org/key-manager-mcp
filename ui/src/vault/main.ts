@@ -37,9 +37,10 @@ import {
   createInitialVaultState,
   FILTER_PILLS,
   filterServices,
+  isServiceTapEligible,
   mergeVaultPayload,
+  resolveEffectiveTtl,
   resolveFilterInitialization,
-  type CardAuthMode,
   type DrawerKind,
   type FilterPill,
   type VaultState,
@@ -445,6 +446,18 @@ async function main(): Promise<void> {
     });
   }
 
+  function getEffectiveCardTtl(service: string): string {
+    const cardUi = state.cardStates[service];
+    const svc = state.services.find((s) => s.service === service);
+    if (cardUi) {
+      const ttlRes = resolveEffectiveTtl(cardUi.ttlPreset, cardUi.customTtl);
+      if (ttlRes.valid) {
+        return ttlRes.ttl;
+      }
+    }
+    return svc?.default_ttl || "4h";
+  }
+
   function getCapabilities(): VaultCapabilities {
     if (!state.isConnected) {
       return { canUpdateModelContext: false, canSendMessage: false };
@@ -587,9 +600,6 @@ async function main(): Promise<void> {
       onInitVault: async (payload: VaultInitInput) => {
         const res = await client.initVault(payload);
         if (res.ok) {
-          if (res.vault_security) {
-            state = { ...state, vaultSecurity: res.vault_security };
-          }
           await refreshVaultState({ silent: true });
           setGlobalBanner("success", "Vault v2 initialized successfully.");
           announce("Vault v2 initialized");
@@ -599,9 +609,6 @@ async function main(): Promise<void> {
       onMigrateVault: async (payload: VaultMigrateInput) => {
         const res = await client.migrateVault(payload);
         if (res.ok) {
-          if (res.vault_security) {
-            state = { ...state, vaultSecurity: res.vault_security };
-          }
           await refreshVaultState({ silent: true });
           const count = res.migrated_services.length;
           setGlobalBanner(
@@ -617,9 +624,6 @@ async function main(): Promise<void> {
       onEnrollSlot: async (payload: SlotEnrollInput) => {
         const res = await client.enrollSlot(payload);
         if (res.ok) {
-          if (res.vault_security) {
-            state = { ...state, vaultSecurity: res.vault_security };
-          }
           await refreshVaultState({ silent: true });
         }
         return res;
@@ -627,9 +631,6 @@ async function main(): Promise<void> {
       onRevokeSlot: async (payload: SlotRevokeInput) => {
         const res = await client.revokeSlot(payload);
         if (res.ok) {
-          if (res.vault_security) {
-            state = { ...state, vaultSecurity: res.vault_security };
-          }
           await refreshVaultState({ silent: true });
         }
         return res;
@@ -637,9 +638,6 @@ async function main(): Promise<void> {
       onManageSession: async (payload: VaultSessionInput) => {
         const res = await client.manageVaultSession(payload);
         if (res.ok) {
-          if (res.vault_security) {
-            state = { ...state, vaultSecurity: res.vault_security };
-          }
           await refreshVaultState({ silent: true });
         }
         return res;
@@ -647,9 +645,6 @@ async function main(): Promise<void> {
       onChangeMasterPassword: async (payload: ChangeMasterPasswordInput) => {
         const res = await client.changeMasterPassword(payload);
         if (res.ok) {
-          if (res.vault_security) {
-            state = { ...state, vaultSecurity: res.vault_security };
-          }
           await refreshVaultState({ silent: true });
         }
         return res;
@@ -820,6 +815,13 @@ async function main(): Promise<void> {
         onToggleDrawer: (service, kind: DrawerKind) => {
           const prev = state.cardStates[service];
           if (!prev) return;
+          const svc = state.services.find((s) => s.service === service);
+          const nextAuthMode =
+            kind !== null
+              ? "password"
+              : svc && isServiceTapEligible(svc, state.vaultSecurity)
+                ? "tap"
+                : prev.authMode;
           state = {
             ...state,
             cardStates: {
@@ -827,12 +829,14 @@ async function main(): Promise<void> {
               [service]: {
                 ...prev,
                 openDrawer: kind,
+                authMode: nextAuthMode,
                 inlineError: kind === null ? null : prev.inlineError,
               },
             },
           };
           render();
         },
+        getLiveCardTtl: (service) => getEffectiveCardTtl(service),
         onTtlSelectionChanged: (service, ttlPreset, customTtl) => {
           const prev = state.cardStates[service];
           if (!prev) return;
@@ -844,30 +848,6 @@ async function main(): Promise<void> {
             },
           };
         },
-        onAuthModeChanged: (service, authMode: CardAuthMode) => {
-          const prev = state.cardStates[service];
-          if (!prev || prev.busy) return;
-          state = {
-            ...state,
-            cardStates: {
-              ...state.cardStates,
-              [service]: { ...prev, authMode, inlineError: null },
-            },
-          };
-          render();
-        },
-        onSlotSelectionChanged: (service, slotId: string) => {
-          const prev = state.cardStates[service];
-          if (!prev) return;
-          state = {
-            ...state,
-            cardStates: {
-              ...state.cardStates,
-              [service]: { ...prev, selectedSlotId: slotId },
-            },
-          };
-          render();
-        },
         onSubmitUnlock: async (service, password, ttl, mode) => {
           const prev = state.cardStates[service];
           if (!prev) return;
@@ -875,7 +855,12 @@ async function main(): Promise<void> {
             ...state,
             cardStates: {
               ...state.cardStates,
-              [service]: { ...prev, busy: true, inlineError: null },
+              [service]: {
+                ...prev,
+                busy: true,
+                busyAction: "password",
+                inlineError: null,
+              },
             },
           };
           render();
@@ -897,6 +882,10 @@ async function main(): Promise<void> {
               ).length;
               const nextZero = { ...state.zeroCrossRefreshed };
               delete nextZero[service];
+              const canTap = isServiceTapEligible(
+                res.entry,
+                state.vaultSecurity,
+              );
 
               state = {
                 ...state,
@@ -908,7 +897,9 @@ async function main(): Promise<void> {
                   [service]: {
                     ...curr,
                     busy: false,
+                    busyAction: null,
                     openDrawer: null,
+                    authMode: canTap ? "tap" : "password",
                     inlineError: null,
                     cooldownUntilMs: null,
                   },
@@ -954,7 +945,12 @@ async function main(): Promise<void> {
             ...state,
             cardStates: {
               ...state.cardStates,
-              [service]: { ...prev, busy: true, inlineError: null },
+              [service]: {
+                ...prev,
+                busy: true,
+                busyAction: "tap",
+                inlineError: null,
+              },
             },
           };
           render();
@@ -976,6 +972,10 @@ async function main(): Promise<void> {
               ).length;
               const nextZero = { ...state.zeroCrossRefreshed };
               delete nextZero[service];
+              const canTap = isServiceTapEligible(
+                res.entry,
+                state.vaultSecurity,
+              );
 
               state = {
                 ...state,
@@ -987,7 +987,9 @@ async function main(): Promise<void> {
                   [service]: {
                     ...curr,
                     busy: false,
+                    busyAction: null,
                     openDrawer: null,
+                    authMode: canTap ? "tap" : "password",
                     inlineError: null,
                     cooldownUntilMs: null,
                   },
@@ -1000,17 +1002,26 @@ async function main(): Promise<void> {
               );
               void refreshVaultState({ silent: true });
             } else {
+              const nextVaultSecurity =
+                res.session_sealed && state.vaultSecurity
+                  ? { ...state.vaultSecurity, session_unsealed: false }
+                  : state.vaultSecurity;
               state = {
                 ...state,
+                vaultSecurity: nextVaultSecurity,
                 cardStates: {
                   ...state.cardStates,
                   [service]: applyCardUnlockFailure(curr, res.error, {
                     retryAfterSeconds: res.retry_after_seconds,
                     fromTap: true,
+                    drawerMode: mode,
                   }),
                 },
               };
               render();
+              if (res.session_sealed) {
+                void refreshVaultState({ silent: true });
+              }
             }
           } catch (err) {
             const curr = state.cardStates[service] ?? prev;
@@ -1021,7 +1032,7 @@ async function main(): Promise<void> {
                 [service]: applyCardUnlockFailure(
                   curr,
                   err instanceof Error ? err.message : String(err),
-                  { fromTap: true },
+                  { fromTap: true, drawerMode: mode },
                 ),
               },
             };
@@ -1035,7 +1046,12 @@ async function main(): Promise<void> {
             ...state,
             cardStates: {
               ...state.cardStates,
-              [service]: { ...prev, busy: true, inlineError: null },
+              [service]: {
+                ...prev,
+                busy: true,
+                busyAction: "lock",
+                inlineError: null,
+              },
             },
           };
           render();
@@ -1050,6 +1066,7 @@ async function main(): Promise<void> {
                 [service]: {
                   ...curr,
                   busy: false,
+                  busyAction: null,
                   openDrawer: null,
                   inlineError: res.ok ? null : res.error,
                 },
@@ -1067,7 +1084,7 @@ async function main(): Promise<void> {
               ...state,
               cardStates: {
                 ...state.cardStates,
-                [service]: { ...curr, busy: false },
+                [service]: { ...curr, busy: false, busyAction: null },
               },
             };
             setGlobalBanner(

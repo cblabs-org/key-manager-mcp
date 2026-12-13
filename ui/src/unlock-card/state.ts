@@ -4,6 +4,7 @@ import {
 } from "../shared/app-client";
 import { isValidTtlInput, TTL_PRESETS } from "../shared/ttl";
 import {
+  formatTapWaitingLabel,
   getEnrolledAvailableTapSlots,
   isValidServiceName,
   RequestUnlockPayloadSchema,
@@ -17,6 +18,8 @@ import {
   type ServiceType,
   type VaultSecuritySummary,
 } from "../shared/types";
+
+export { formatTapWaitingLabel };
 
 export type UnlockAuthMode = "tap" | "password";
 
@@ -218,23 +221,6 @@ export function resolveTapEligibility(
     canTap,
     fallbackReason,
   };
-}
-
-/** Format an in-progress prompt label while waiting for hardware/biometric presence. */
-export function formatTapWaitingLabel(slot: KeySlotSummary | null): string {
-  if (!slot) {
-    return "Waiting for verification...";
-  }
-  if (slot.slot_type === "macos_touchid") {
-    return "Waiting for Touch ID...";
-  }
-  if (slot.slot_type === "fido2_hmac") {
-    return "Touch your security key...";
-  }
-  if (slot.slot_type === "windows_hello") {
-    return "Waiting for Windows Hello...";
-  }
-  return "Waiting for verification...";
 }
 
 function resolveInitialAuthState(

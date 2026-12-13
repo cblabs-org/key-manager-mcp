@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type {
-  KmAppStatePayload,
-  RequestUnlockPayload,
-  ServiceSummary,
-  VaultSecuritySummary,
+import {
+  formatRetryTapLabel,
+  formatTapSlotShortLabel,
+  formatUseTapInsteadLabel,
+  type KmAppStatePayload,
+  type RequestUnlockPayload,
+  type ServiceSummary,
+  type VaultSecuritySummary,
 } from "../shared/types";
 import {
   applyServiceCreated,
@@ -777,7 +780,7 @@ describe("Vault v2 Tap Eligibility, Fallback, and Passwordless Validation", () =
     expect(managedSshElig.isExternalUnvaultedSsh).toBe(false);
     expect(managedSshElig.canTap).toBe(true);
 
-    // Waiting labels
+    // Waiting labels (re-exported from shared/types)
     expect(formatTapWaitingLabel(touchIdElig.availableSlots[0])).toBe(
       "Waiting for Touch ID...",
     );
@@ -788,6 +791,27 @@ describe("Vault v2 Tap Eligibility, Fallback, and Passwordless Validation", () =
       "Waiting for Windows Hello...",
     );
     expect(formatTapWaitingLabel(null)).toBe("Waiting for verification...");
+
+    // Google-auth slot-specific switch-back & retry labels
+    expect(formatTapSlotShortLabel(touchIdElig.availableSlots[0])).toBe(
+      "Touch ID",
+    );
+    expect(formatUseTapInsteadLabel(touchIdElig.availableSlots[0])).toBe(
+      "Use Touch ID instead",
+    );
+    expect(formatUseTapInsteadLabel(multiFidoElig.availableSlots[0])).toBe(
+      "Use Google Titan Primary instead",
+    );
+    expect(formatUseTapInsteadLabel(winHelloElig.availableSlots[0])).toBe(
+      "Use Windows Hello instead",
+    );
+    expect(formatUseTapInsteadLabel(null)).toBe("Use tap unlock instead");
+    expect(formatRetryTapLabel(touchIdElig.availableSlots[0])).toBe(
+      "Retry Touch ID",
+    );
+    expect(formatRetryTapLabel(multiFidoElig.availableSlots[0])).toBe(
+      "Retry Google Titan Primary",
+    );
   });
 
   it("falls back automatically from tap to password while preserving 4h and custom TTLs in locked and unlocked states", () => {

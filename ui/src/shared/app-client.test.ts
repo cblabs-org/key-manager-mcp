@@ -8,7 +8,11 @@ import {
   RequestUnlockStructuredSchema,
   ServiceSummarySchema,
   VaultSecuritySummarySchema,
+  formatRetryTapLabel,
+  formatTapSlotShortLabel,
   formatTapUnlockCta,
+  formatTapWaitingLabel,
+  formatUseTapInsteadLabel,
   getEnrolledAvailableTapSlots,
   resolvePrimaryTapSlot,
   type VaultSecuritySummary,
@@ -986,5 +990,91 @@ describe("Vault v2 Zod schemas and presence-slot helpers", () => {
         created_at: "",
       }),
     ).toBe("Unlock with Windows Hello");
+  });
+
+  it("formats shared presence-tap short, waiting, retry, and switch-back labels", () => {
+    const touchIdSlot = {
+      slot_id: "macos-touchid",
+      slot_type: "macos_touchid" as const,
+      label: "MacBook Touch ID",
+      created_at: "",
+    };
+    const namedFidoSlot = {
+      slot_id: "fido2-titan-1",
+      slot_type: "fido2_hmac" as const,
+      label: "Titan USB-C Primary",
+      created_at: "",
+    };
+    const genericFidoSlot = {
+      slot_id: "fido2-generic",
+      slot_type: "fido2_hmac" as const,
+      label: "FIDO2 Security Key",
+      created_at: "",
+    };
+    const emptyFidoSlot = {
+      slot_id: "fido2-empty",
+      slot_type: "fido2_hmac" as const,
+      label: "   ",
+      created_at: "",
+    };
+    const winHelloSlot = {
+      slot_id: "win-hello",
+      slot_type: "windows_hello" as const,
+      label: "Windows Hello",
+      created_at: "",
+    };
+    const fallbackSlot = {
+      slot_id: "pw-1",
+      slot_type: "password" as const,
+      label: "Master Password",
+      created_at: "",
+    };
+
+    // Short labels
+    expect(formatTapSlotShortLabel(touchIdSlot)).toBe("Touch ID");
+    expect(formatTapSlotShortLabel(namedFidoSlot)).toBe("Titan USB-C Primary");
+    expect(formatTapSlotShortLabel(genericFidoSlot)).toBe("Security Key");
+    expect(formatTapSlotShortLabel(emptyFidoSlot)).toBe("Security Key");
+    expect(formatTapSlotShortLabel(winHelloSlot)).toBe("Windows Hello");
+    expect(formatTapSlotShortLabel(fallbackSlot)).toBe("Master Password");
+    expect(formatTapSlotShortLabel(null)).toBe("tap unlock");
+
+    // Waiting labels
+    expect(formatTapWaitingLabel(touchIdSlot)).toBe("Waiting for Touch ID...");
+    expect(formatTapWaitingLabel(namedFidoSlot)).toBe(
+      "Touch your security key...",
+    );
+    expect(formatTapWaitingLabel(genericFidoSlot)).toBe(
+      "Touch your security key...",
+    );
+    expect(formatTapWaitingLabel(winHelloSlot)).toBe(
+      "Waiting for Windows Hello...",
+    );
+    expect(formatTapWaitingLabel(fallbackSlot)).toBe(
+      "Waiting for verification...",
+    );
+    expect(formatTapWaitingLabel(null)).toBe("Waiting for verification...");
+
+    // Retry labels
+    expect(formatRetryTapLabel(touchIdSlot)).toBe("Retry Touch ID");
+    expect(formatRetryTapLabel(namedFidoSlot)).toBe(
+      "Retry Titan USB-C Primary",
+    );
+    expect(formatRetryTapLabel(genericFidoSlot)).toBe("Retry Security Key");
+    expect(formatRetryTapLabel(winHelloSlot)).toBe("Retry Windows Hello");
+    expect(formatRetryTapLabel(null)).toBe("Retry tap unlock");
+
+    // Use-instead labels
+    expect(formatUseTapInsteadLabel(touchIdSlot)).toBe("Use Touch ID instead");
+    expect(formatUseTapInsteadLabel(namedFidoSlot)).toBe(
+      "Use Titan USB-C Primary instead",
+    );
+    expect(formatUseTapInsteadLabel(genericFidoSlot)).toBe(
+      "Use Security Key instead",
+    );
+    expect(formatUseTapInsteadLabel(winHelloSlot)).toBe(
+      "Use Windows Hello instead",
+    );
+    expect(formatUseTapInsteadLabel(null)).toBe("Use tap unlock instead");
   });
 });

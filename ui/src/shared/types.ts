@@ -540,6 +540,61 @@ const GENERIC_FIDO2_LABELS = new Set([
 ]);
 
 /**
+ * Format a concise human-readable short label for a presence tap slot
+ * (e.g. "Touch ID", "Windows Hello", "Titan USB-C Primary", "Security Key").
+ */
+export function formatTapSlotShortLabel(slot: KeySlotSummary | null): string {
+  if (!slot) {
+    return "tap unlock";
+  }
+  if (slot.slot_type === "macos_touchid") {
+    return "Touch ID";
+  }
+  if (slot.slot_type === "windows_hello") {
+    return "Windows Hello";
+  }
+  if (slot.slot_type === "fido2_hmac") {
+    const trimmed = slot.label.trim();
+    const isGeneric = GENERIC_FIDO2_LABELS.has(trimmed.toLowerCase());
+    return isGeneric ? "Security Key" : trimmed;
+  }
+  return slot.label.trim() || "tap unlock";
+}
+
+/**
+ * Format an in-progress prompt label while waiting for hardware/biometric presence.
+ */
+export function formatTapWaitingLabel(slot: KeySlotSummary | null): string {
+  if (!slot) {
+    return "Waiting for verification...";
+  }
+  if (slot.slot_type === "macos_touchid") {
+    return "Waiting for Touch ID...";
+  }
+  if (slot.slot_type === "fido2_hmac") {
+    return "Touch your security key...";
+  }
+  if (slot.slot_type === "windows_hello") {
+    return "Waiting for Windows Hello...";
+  }
+  return "Waiting for verification...";
+}
+
+/**
+ * Format a quiet retry button label after a failed/cancelled tap attempt.
+ */
+export function formatRetryTapLabel(slot: KeySlotSummary | null): string {
+  return `Retry ${formatTapSlotShortLabel(slot)}`;
+}
+
+/**
+ * Format a quiet switch-back button label when in Master Password fallback mode.
+ */
+export function formatUseTapInsteadLabel(slot: KeySlotSummary | null): string {
+  return `Use ${formatTapSlotShortLabel(slot)} instead`;
+}
+
+/**
  * Format a clear user-facing button label for a presence tap slot action.
  */
 export function formatTapUnlockCta(
@@ -560,9 +615,7 @@ export function formatTapUnlockCta(
     return `${verb} with Windows Hello`;
   }
   if (slot.slot_type === "fido2_hmac") {
-    const trimmed = slot.label.trim();
-    const isGeneric = GENERIC_FIDO2_LABELS.has(trimmed.toLowerCase());
-    const keyName = isGeneric ? "Security Key" : trimmed;
+    const keyName = formatTapSlotShortLabel(slot);
     if (action === "unlock") {
       return `Tap ${keyName}`;
     }

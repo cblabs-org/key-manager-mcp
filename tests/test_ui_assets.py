@@ -289,6 +289,12 @@ def test_built_v2_bundles_include_compiled_v2_tool_bindings_and_no_storage():
             f"unlock-card.html missing v2 tool binding {tool_name}"
         )
 
+    # Both bundles must ship the compiled Google-auth least-friction fallback flow.
+    for filename, html in (("vault.html", vault_html), ("unlock-card.html", unlock_card_html)):
+        assert "Try another way" in html, (
+            f"{filename} missing compiled 'Try another way' least-friction unlock flow"
+        )
+
     # Neither compiled bundle may reference blocked browser storage APIs.
     for filename, html in (("vault.html", vault_html), ("unlock-card.html", unlock_card_html)):
         for token in FORBIDDEN_BROWSER_STORAGE_TOKENS:

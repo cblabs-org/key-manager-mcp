@@ -20,6 +20,7 @@ import {
   matchesServiceFilter,
   mergeVaultPayload,
   parseAllowedCommandsInput,
+  resolveCardActionPlan,
   resolveEffectiveTtl,
   resolveFilterInitialization,
   resolveInitialTtlSelection,
@@ -1005,8 +1006,403 @@ describe("Vault v2 validators, policy parsing, and state merging", () => {
       { fromTap: true },
     );
     expect(afterTapFail.authMode).toBe("password");
+    expect(afterTapFail.openDrawer).toBe("unlock");
+    expect(afterTapFail.busy).toBe(false);
+    expect(afterTapFail.busyAction).toBeNull();
     expect(afterTapFail.ttlPreset).toBe("custom");
     expect(afterTapFail.customTtl).toBe("2h");
     expect(afterTapFail.inlineError).toBe("Touch ID cancelled by user.");
+  });
+
+  it("normalizes closed tap-eligible cards to authMode 'tap' across post-enrollment/migration transitions while preserving open drawers", () => {
+    const v1Sec = makeV2Security({
+      vault_version: "v1_legacy",
+      default_tap_slot_id: null,
+      slots: [],
+    });
+    const v2Sec = makeV2Security();
+    const svc = makeService({
+      service: "openai",
+      vault_format: "v1",
+      status: "locked",
+    });
+
+    // Initial v1 state -> card starts in password mode
+    const initialV1 = mergeVaultPayload(createInitialVaultState(), {
+      services: [svc],
+      audit_log: [],
+      manifest_path: "/tmp/manifest.yaml",
+      unlocked_count: 0,
+      total_count: 1,
+      vault_security: v1Sec,
+    });
+    expect(initialV1.cardStates.openai.authMode).toBe("password");
+    expect(initialV1.cardStates.openai.selectedSlotId).toBeNull();
+
+    // Post-migration / post-enrollment refresh: even if vaultSecurity was already v2
+    // (regression test for the pre-overwrite bug) or closed after earlier fallback,
+    // closed tap-eligible cards unconditionally normalize to authMode="tap" + valid slot.
+    const strandedClosedState = {
+      ...initialV1,
+      vaultSecurity: v2Sec,
+      cardStates: {
+        openai: {
+          ...initialV1.cardStates.openai,
+          openDrawer: null,
+          authMode: "password" as const,
+          selectedSlotId: "revoked-slot-id",
+        },
+      },
+    };
+    const migratedSvc = makeService({
+      service: "openai",
+      vault_format: "v2",
+      status: "locked",
+    });
+    const normalized = mergeVaultPayload(strandedClosedState, {
+      services: [migratedSvc],
+      audit_log: [],
+      manifest_path: "/tmp/manifest.yaml",
+      unlocked_count: 0,
+      total_count: 1,
+      vault_security: v2Sec,
+    });
+    expect(normalized.cardStates.openai.authMode).toBe("tap");
+    expect(normalized.cardStates.openai.selectedSlotId).toBe("touchid-1");
+
+    // Open fallback drawer in password mode must stay preserved across 30s background resyncs
+    const withOpenFallbackDrawer = {
+      ...normalized,
+      cardStates: {
+        openai: {
+          ...normalized.cardStates.openai,
+          openDrawer: "unlock" as const,
+          authMode: "password" as const,
+          ttlPreset: "custom",
+          customTtl: "2h30m",
+          inlineError: "Touch ID cancelled.",
+          cooldownUntilMs: 1_700_000_030_000,
+        },
+      },
+    };
+    const afterBackgroundResync = mergeVaultPayload(withOpenFallbackDrawer, {
+      services: [migratedSvc],
+      audit_log: [],
+      manifest_path: "/tmp/manifest.yaml",
+      unlocked_count: 0,
+      total_count: 1,
+      vault_security: v2Sec,
+    });
+    expect(afterBackgroundResync.cardStates.openai.openDrawer).toBe("unlock");
+    expect(afterBackgroundResync.cardStates.openai.authMode).toBe("password");
+    expect(afterBackgroundResync.cardStates.openai.ttlPreset).toBe("custom");
+    expect(afterBackgroundResync.cardStates.openai.customTtl).toBe("2h30m");
+    expect(afterBackgroundResync.cardStates.openai.inlineError).toBe(
+      "Touch ID cancelled.",
+    );
+    expect(afterBackgroundResync.cardStates.openai.cooldownUntilMs).toBe(
+      1_700_000_030_000,
+    );
+  });
+
+  it("auto-opens fallback drawer with preserved TTL on 1-click tap failure for unlock and extend", () => {
+    const v2Sec = makeV2Security();
+    const lockedSvc = makeService({
+      service: "hermes",
+      vault_format: "v2",
+      status: "locked",
+      default_ttl: "4h",
+    });
+    const unlockedSvc = makeService({
+      service: "stripe",
+      vault_format: "v2",
+      status: "unlocked",
+      default_ttl: "2h30m",
+    });
+
+    const hydrated = mergeVaultPayload(createInitialVaultState(), {
+      services: [lockedSvc, unlockedSvc],
+      audit_log: [],
+      manifest_path: "/tmp/manifest.yaml",
+      unlocked_count: 1,
+      total_count: 2,
+      vault_security: v2Sec,
+    });
+
+    // 1-click locked tap failure from closed card -> opens unlock drawer in password mode, preserves 4h TTL
+    const busyLocked = {
+      ...hydrated.cardStates.hermes,
+      openDrawer: null,
+      busy: true,
+      busyAction: "tap" as const,
+    };
+    const unlockFallback = applyCardUnlockFailure(
+      busyLocked,
+      "Touch ID cancelled by user.",
+      { fromTap: true, drawerMode: "unlock", retryAfterSeconds: 15, nowMs: 10_000 },
+    );
+    expect(unlockFallback.openDrawer).toBe("unlock");
+    expect(unlockFallback.authMode).toBe("password");
+    expect(unlockFallback.busy).toBe(false);
+    expect(unlockFallback.busyAction).toBeNull();
+    expect(unlockFallback.ttlPreset).toBe("4h");
+    expect(unlockFallback.customTtl).toBe("");
+    expect(unlockFallback.inlineError).toBe("Touch ID cancelled by user.");
+    expect(unlockFallback.cooldownUntilMs).toBe(25_000);
+
+    // 1-click unlocked extend tap failure from closed card -> opens extend drawer, preserves custom 2h30m TTL
+    const busyUnlocked = {
+      ...hydrated.cardStates.stripe,
+      openDrawer: null,
+      busy: true,
+      busyAction: "tap" as const,
+    };
+    const extendFallback = applyCardUnlockFailure(
+      busyUnlocked,
+      "Security key tap timed out.",
+      { fromTap: true, drawerMode: "extend", nowMs: 20_000 },
+    );
+    expect(extendFallback.openDrawer).toBe("extend");
+    expect(extendFallback.authMode).toBe("password");
+    expect(extendFallback.busy).toBe(false);
+    expect(extendFallback.busyAction).toBeNull();
+    expect(extendFallback.ttlPreset).toBe("custom");
+    expect(extendFallback.customTtl).toBe("2h30m");
+    expect(extendFallback.inlineError).toBe("Security key tap timed out.");
+
+    // Password-mode failure preserves openDrawer and authMode
+    const pwFail = applyCardUnlockFailure(
+      { ...unlockFallback, busy: true, busyAction: "password" },
+      "Wrong Master Password.",
+      { nowMs: 30_000 },
+    );
+    expect(pwFail.openDrawer).toBe("unlock");
+    expect(pwFail.authMode).toBe("password");
+    expect(pwFail.busy).toBe(false);
+    expect(pwFail.busyAction).toBeNull();
+  });
+
+  it("resolves Google-auth card action plans across tap-eligible, multi-slot, Windows Hello, SSH, v1, sealed, and OAuth cards", () => {
+    const multiSlotSec = makeV2Security();
+    const singleTouchIdSec = makeV2Security({
+      slots: multiSlotSec.slots.filter((s) => s.slot_id !== "fido2-1"),
+    });
+    const winHelloSec = makeV2Security({
+      default_tap_slot_id: "win-hello-1",
+      providers: [
+        {
+          slot_type: "windows_hello",
+          available: true,
+          label: "Windows Hello",
+          enforces_user_presence: true,
+          detail: "",
+        },
+      ],
+      slots: [
+        {
+          slot_id: "pw-1",
+          slot_type: "password",
+          label: "Master Password",
+          created_at: "",
+        },
+        {
+          slot_id: "win-hello-1",
+          slot_type: "windows_hello",
+          label: "Windows Hello",
+          created_at: "",
+        },
+      ],
+    });
+    const sealedSec = makeV2Security({
+      session_mode: "password_session_plus_tap",
+      session_unsealed: false,
+    });
+
+    const lockedV2 = makeService({
+      service: "openai",
+      vault_format: "v2",
+      status: "locked",
+    });
+    const unlockedV2 = makeService({
+      service: "openai",
+      vault_format: "v2",
+      status: "unlocked",
+    });
+
+    // 1. Locked Touch ID single-slot
+    const touchIdLockedPlan = resolveCardActionPlan(
+      lockedV2,
+      { selectedSlotId: "touchid-1", inlineError: null },
+      singleTouchIdSec,
+    );
+    expect(touchIdLockedPlan.tapEligible).toBe(true);
+    expect(touchIdLockedPlan.primaryAction).toMatchObject({
+      kind: "tap_unlock",
+      label: "Unlock with Touch ID",
+      waitingLabel: "Waiting for Touch ID...",
+    });
+    expect(touchIdLockedPlan.secondaryDrawerToggle).toEqual({
+      label: "Try another way",
+      drawerKind: "unlock",
+      quiet: true,
+    });
+    expect(touchIdLockedPlan.alternativeTapSlots).toEqual([]);
+    expect(touchIdLockedPlan.drawerTapButton).toMatchObject({
+      label: "Unlock with Touch ID",
+      isRetry: false,
+    });
+
+    // 2. Locked multi-slot (Touch ID + Titan FIDO2) with tap failure error -> Retry Touch ID + direct alt Titan button
+    const multiSlotErrorPlan = resolveCardActionPlan(
+      lockedV2,
+      { selectedSlotId: "touchid-1", inlineError: "Touch ID cancelled." },
+      multiSlotSec,
+    );
+    expect(multiSlotErrorPlan.alternativeTapSlots.map((s) => s.slot_id)).toEqual([
+      "fido2-1",
+    ]);
+    expect(multiSlotErrorPlan.drawerTapButton).toMatchObject({
+      label: "Retry Touch ID",
+      isRetry: true,
+    });
+
+    // 3. Locked Windows Hello
+    const winHelloPlan = resolveCardActionPlan(
+      lockedV2,
+      { selectedSlotId: "win-hello-1", inlineError: null },
+      winHelloSec,
+    );
+    expect(winHelloPlan.primaryAction).toMatchObject({
+      kind: "tap_unlock",
+      label: "Unlock with Windows Hello",
+      waitingLabel: "Waiting for Windows Hello...",
+    });
+
+    // 4. Unlocked tap-eligible -> 1-click Extend with Touch ID + quiet Options + Lock
+    const unlockedTapPlan = resolveCardActionPlan(
+      unlockedV2,
+      { selectedSlotId: "touchid-1", inlineError: null },
+      multiSlotSec,
+    );
+    expect(unlockedTapPlan.primaryAction).toMatchObject({
+      kind: "tap_extend",
+      label: "Extend with Touch ID",
+      waitingLabel: "Waiting for Touch ID...",
+    });
+    expect(unlockedTapPlan.secondaryDrawerToggle).toEqual({
+      label: "Options",
+      drawerKind: "extend",
+      quiet: true,
+    });
+    expect(unlockedTapPlan.showLockButton).toBe(true);
+    expect(unlockedTapPlan.alternativeTapSlots.map((s) => s.slot_id)).toEqual([
+      "fido2-1",
+    ]);
+    expect(unlockedTapPlan.drawerTapButton).toMatchObject({
+      label: "Extend with Touch ID",
+      isRetry: false,
+    });
+
+    // 5. External SSH key (copperdock) -> direct password Unlock, no Try another way
+    const externalSshLocked = makeService({
+      service: "copperdock",
+      type: "ssh",
+      status: "locked",
+      ssh_managed_in_vault: false,
+      has_vault_file: false,
+    });
+    const sshLockedPlan = resolveCardActionPlan(
+      externalSshLocked,
+      { selectedSlotId: null, inlineError: null },
+      multiSlotSec,
+    );
+    expect(sshLockedPlan.tapEligible).toBe(false);
+    expect(sshLockedPlan.primaryAction).toEqual({
+      kind: "drawer_unlock",
+      label: "Unlock",
+    });
+    expect(sshLockedPlan.secondaryDrawerToggle).toBeNull();
+    expect(sshLockedPlan.drawerTapButton).toBeNull();
+
+    const sshUnlockedPlan = resolveCardActionPlan(
+      { ...externalSshLocked, status: "unlocked" },
+      { selectedSlotId: null, inlineError: null },
+      multiSlotSec,
+    );
+    expect(sshUnlockedPlan.primaryAction).toEqual({
+      kind: "lock",
+      label: "Lock",
+    });
+    expect(sshUnlockedPlan.secondaryDrawerToggle).toEqual({
+      label: "Extend TTL",
+      drawerKind: "extend",
+      quiet: false,
+    });
+
+    // 6. Legacy v1 secret on v2 vault -> direct Unlock + Migrate to v2
+    const legacyV1Plan = resolveCardActionPlan(
+      makeService({ service: "legacy-api", vault_format: "v1", status: "locked" }),
+      { selectedSlotId: null, inlineError: null },
+      multiSlotSec,
+    );
+    expect(legacyV1Plan.tapEligible).toBe(false);
+    expect(legacyV1Plan.primaryAction).toEqual({
+      kind: "drawer_unlock",
+      label: "Unlock",
+    });
+    expect(legacyV1Plan.showMigrateToV2).toBe(true);
+    expect(legacyV1Plan.secondaryDrawerToggle).toBeNull();
+
+    // 7. Sealed workday session -> direct Unlock, no stale retry-tap button
+    const sealedPlan = resolveCardActionPlan(
+      lockedV2,
+      { selectedSlotId: "touchid-1", inlineError: "Session sealed." },
+      sealedSec,
+    );
+    expect(sealedPlan.tapEligible).toBe(false);
+    expect(sealedPlan.primaryAction).toEqual({
+      kind: "drawer_unlock",
+      label: "Unlock",
+    });
+    expect(sealedPlan.drawerTapButton).toBeNull();
+
+    // 8. Unimported secret -> Import Secret
+    const unimportedPlan = resolveCardActionPlan(
+      makeService({ service: "stripe", has_vault_file: false, status: "locked" }),
+      { selectedSlotId: null, inlineError: null },
+      multiSlotSec,
+    );
+    expect(unimportedPlan.primaryAction).toEqual({
+      kind: "import_secret",
+      label: "Import Secret",
+    });
+
+    // 9. OAuth locked & unlocked
+    const oauthLockedPlan = resolveCardActionPlan(
+      makeService({
+        service: "gcp",
+        type: "oauth",
+        status: "locked",
+        unlock_command: "gcloud auth login",
+      }),
+      { selectedSlotId: null, inlineError: null },
+      multiSlotSec,
+    );
+    expect(oauthLockedPlan.primaryAction).toEqual({
+      kind: "copy_oauth",
+      label: "Copy Unlock Command",
+    });
+    expect(oauthLockedPlan.showCopyCli).toBe(false);
+
+    const oauthUnlockedPlan = resolveCardActionPlan(
+      makeService({ service: "gcp", type: "oauth", status: "unlocked" }),
+      { selectedSlotId: null, inlineError: null },
+      multiSlotSec,
+    );
+    expect(oauthUnlockedPlan.primaryAction).toEqual({
+      kind: "lock",
+      label: "Lock",
+    });
+    expect(oauthUnlockedPlan.secondaryDrawerToggle).toBeNull();
   });
 });
