@@ -9,87 +9,58 @@ description: >-
 
 # Key Manager Workflow (`key-manager_vault`)
 
-Key Manager keeps encrypted secrets in `~/.key-manager/vault/` and unlocks them in
-memory for a bounded TTL. Plaintext secrets, passwords, and SSH passphrases never
-enter the model context or conversation transcript.
+Key Manager stores credentials in `~/.key-manager/vault/` using **Vault v2 Envelope Encryption** (`AES-256-GCM` per-service DEKs derived via `HKDF-SHA256` from a 256-bit random Vault Master Key `VMK`, wrapped under an `Argon2id` Master Password slot plus optional **Split-Key 2FA** hardware/biometric tap slots: `Share_session XOR Share_tap`). Plaintext secrets, Master Passwords, and SSH passphrases never enter the model context or conversation transcript.
 
 ## 1. Discover Services & Status
 
-Always check what is configured and unlocked before requesting an unlock or
-running credentialed actions:
+Always check what is configured and unlocked before requesting an unlock or running credentialed actions:
 
-- `list_credentials()` — Lists all configured services from
-  `~/.key-manager/manifest.yaml`, their credential type (`secret`, `ssh`,
-  `oauth`), lock state (`locked` or `unlocked`), remaining TTL, and non-secret
-  metadata (`env_var`, `base_url`, `ssh_host`, `description`).
-- `credential_status(service)` — Checks a single service's status,
-  `ttl_remaining`, `expires_at`, `type`, and `has_vault_file`.
+- `list_credentials()` — Lists all configured services from `~/.key-manager/manifest.yaml`, their credential type (`secret`, `ssh`, `oauth`), lock state (`locked` or `unlocked`), remaining TTL, and non-secret policy metadata (`env_var`, `base_url`, `ssh_host`, `allowed_commands`, `lock_on_sleep`, `confirm_each_use`, `description`).
+- `credential_status(service)` — Checks a single service's status, `ttl_remaining`, `expires_at`, `type`, `has_vault_file`, and `vault_format` (`v2`, `v1`, or `none`).
 
-## 2. Interactive Unlock & Vault Management (MCP App UI)
+## 2. Interactive Unlock & Vault Management (MCP App UI v2)
 
-When a required service is `locked` or unregistered (`unknown`), prompt the user
-through an interactive MCP App tool rather than asking in chat:
+When a required service is `locked` or unregistered (`unknown`), prompt the user through an interactive MCP App tool rather than asking in chat:
 
 - **`request_unlock(service, ttl="4h", suggested_env_var?, suggested_description?)`**
-  - Renders the inline unlock/registration card (`ui://key-manager/unlock-card.html`)
-    in MCP Apps UI clients and returns a non-secret CLI fallback for text-only
-    clients.
-  - Supports unlocking `secret` and `ssh` credentials, importing a missing
-    encrypted secret, displaying external OAuth unlock commands, and registering
-    plus unlocking an `unknown` service inline (pre-filled from
-    `suggested_env_var` and `suggested_description`).
-  - Wait for the user to confirm completion (e.g., via **Continue in chat**) or
-    re-check `credential_status(service)` before retrying execution.
+  - Renders the inline unlock/registration card (`ui://key-manager/unlock-card.html`) in MCP Apps UI clients and returns a non-secret CLI fallback for text-only clients.
+  - On Vault v2 with an enrolled, available tap slot (**macOS Touch ID**, **FIDO2 Security Key** such as Google Titan / YubiKey `hmac-secret`, or **Windows Hello**), presents a 1-click **Tap-to-Unlock** primary CTA with a TTL picker (`30m`, `1h`, `4h`, `8h`, Custom) and an inline **Use Master Password** fallback toggle.
+  - Supports unlocking `secret` and `ssh` credentials, importing missing secrets under `VMK` (without inventing per-service passwords), displaying external OAuth commands, and registering + unlocking an `unknown` service inline.
+  - Wait for the user to confirm completion (e.g., via **Continue in chat**) or re-check `credential_status(service)` before retrying execution.
 - **`open_vault(filter?, focus_service?)`**
-  - Opens the full **Key Manager Vault Console** (`ui://key-manager/vault.html`),
-    also available from the Antigravity `aux_pane` (`+` menu) and `global`
-    sidebar entrypoints under **"Key Manager"**.
-  - Lets the user search/filter services, register new services, import or
-    rotate encrypted secrets, unlock/lock `secret` and `ssh` services, and
-    inspect the live `AuditLog` view of recent proxy operations.
+  - Opens the full **Key Manager Vault Console** (`ui://key-manager/vault.html`), also available from the Antigravity `aux_pane` (`+` menu) and `global` sidebar entrypoints under **"Key Manager"**.
+  - Provides Vault v2 **Setup & Legacy v1 Migration** wizards, **Security & Key Slots** management (enrolling/revoking Touch ID, multiple FIDO2 keys, or Windows Hello, rotating the Master Password, toggling `keychain_plus_tap` vs. `password_session_plus_tap`, sealing/unsealing workday sessions), 1-click Tap-to-Unlock service cards, policy configuration (`lock_on_sleep`, `confirm_each_use`, `allowed_commands`), and the live sanitized `AuditLog` view.
 
 ## 3. Execute Safely Without Secret Leakage
 
-Once the service is `unlocked`, run operations through the server-side proxy
-tools using the service name only:
+Once the service is `unlocked`, run operations through the server-side proxy tools using the service name only:
 
 - **`authenticated_request(service, method, path, body?, headers?, timeout=60)`**
-  - Injects the credential into the configured auth header against the
-    service's pinned `base_url` and scrubs any active secret values from the
-    returned headers/body.
+  - Injects the credential into the configured auth header against the service's pinned `base_url` and scrubs active secret variants from returned headers/body.
 - **`run_with_credential(service, command, timeout=30)`**
-  - Injects the unlocked secret into the service's configured `env_var` for a
-    single subprocess and scrubs active secrets from `stdout` and `stderr`.
+  - Injects the unlocked secret into the service's configured `env_var` for a single subprocess, enforces `allowed_commands` (switching to `shell=False` when command allowlisting is configured), and scrubs `stdout`/`stderr`.
 - **`ssh_command(host, command, timeout=30)`**
-  - Executes a non-interactive SSH command (`ssh -o BatchMode=yes`) using
-    `ssh-agent` after the corresponding `ssh` service has been unlocked.
+  - Executes a non-interactive SSH command (`ssh -o BatchMode=yes`) backed by Key Manager's isolated `PrivateSshAgent` (`~/.key-manager/ssh-agent.sock`) so unlocked SSH keys are not exposed to unrelated host processes.
 
-## 4. Security Policies & Capability Boundaries
+## 4. Security Policies, Sleep Behavior & Capability Boundaries
 
-- **Password-Required TTL Extension:** Extending or refreshing an unlocked
-  credential's TTL always requires re-entering the vault password (or SSH
-  passphrase) in the MCP App UI or terminal CLI. There is no passwordless
-  `extend_ttl` operation.
-- **App-Only `km_app_*` Tools:** `km_app_state`, `km_app_unlock`,
-  `km_app_lock`, `km_app_add_service`, `km_app_import_secret`, and
-  `km_app_remove_service` declare `visibility: ["app"]` and enforce the
-  `io.modelcontextprotocol/ui` extension capability on the server; non-UI
-  callers are rejected. Never attempt to call `km_app_*` tools directly.
+- **Policy & Manifest Pinning:** Every unlocked entry pins an immutable `PinnedPolicy` snapshot and Vault v2 `manifest_mac` (`HMAC-SHA256`). If `manifest.yaml` is modified after unlock, the server immediately locks the service and denies proxy execution.
+- **System Sleep vs. Display Lock (`lock_on_sleep`):** Services marked `lock_on_sleep: true` (and the RAM workday session share in `password_session_plus_tap` mode when `auto_lock_on_system_sleep` is enabled) automatically lock after full system sleep/wake, while normal display locks keep active TTLs running.
+- **Per-Invocation Presence (`confirm_each_use`):** Services with `confirm_each_use: true` require a live Touch ID / FIDO2 / Windows Hello tap before every proxy call.
+- **Live User-Presence / Master Password TTL Extension:** Extending or refreshing an unlocked credential's TTL always requires a live biometric/FIDO2 tap or Master Password in the MCP App UI or terminal CLI — never unattended agent extension.
+- **App-Only `km_app_*` Tools:** All `km_app_*` tools (`km_app_state`, `km_app_unlock`, `km_app_lock`, `km_app_add_service`, `km_app_import_secret`, `km_app_remove_service`, `km_app_vault_init`, `km_app_vault_migrate`, `km_app_vault_session`, `km_app_slot_enroll`, `km_app_slot_revoke`, `km_app_change_master_password`) declare `visibility: ["app"]` and enforce the `io.modelcontextprotocol/ui` capability; never call them directly.
 
 ## 5. CLI Fallback (Non-UI / `agy` CLI Clients)
 
-When the client does not support MCP Apps UI, instruct the user to run the
-appropriate `key-manager` command in their own interactive terminal (never run
-interactive `getpass` commands via `run_command`):
+When the client does not support MCP Apps UI, instruct the user to run `key-manager` in their own interactive terminal (never run interactive commands via `run_command`):
 
-- `key-manager status` — Show all services and lock status.
-- `key-manager unlock <service> [ttl]` — Unlock a service (default TTL `4h`;
-  prompts interactively for password or SSH passphrase).
-- `key-manager lock <service>` / `key-manager lock --all` — Immediately clear
-  in-memory credentials (and unload SSH keys from `ssh-agent`).
-- `key-manager add <service> --type <secret|ssh|oauth> ...` — Register a new
-  service in `~/.key-manager/manifest.yaml`.
-- `key-manager import <service>` — Encrypt and store a secret for a `secret`
-  service (`~/.key-manager/vault/<service>.enc`).
-- `key-manager generate <service>` / `key-manager encrypt <ssh-service>` /
-  `key-manager remove <service>` — Manage SSH keys and service definitions.
+- `key-manager init [--session-mode keychain_plus_tap|password_session_plus_tap] [--enroll macos_touchid|fido2_hmac|windows_hello] [--slot-label "<label>"]` — Initialize Vault v2 and optionally enroll a tap slot.
+- `key-manager migrate [--enroll macos_touchid|fido2_hmac|windows_hello] [--slot-label "<label>"]` — Atomically migrate legacy v1 `.enc` files into Vault v2.
+- `key-manager slot list` / `key-manager slot add <macos_touchid|fido2_hmac|windows_hello> [--label "<label>"]` / `key-manager slot remove <slot_id>` — Inspect, enroll, or revoke unlock key slots (the last Master Password slot cannot be removed).
+- `key-manager passwd` — Rotate the Vault v2 Master Password without re-encrypting service `.enc` files.
+- `key-manager status` — Show Vault v2 posture, MCP server state, and all services.
+- `key-manager unlock <service> [ttl] [--password | --slot <slot_id>]` — 1-tap biometric/FIDO2 unlock over authenticated local IPC with automatic `getpass` Master Password fallback on headless SSH terminals.
+- `key-manager lock <service>` / `key-manager lock --all` — Clear in-memory credentials and unload isolated SSH keys.
+- `key-manager add <service> --type <secret|ssh|oauth> [--lock-on-sleep] [--confirm-each-use] [--allow-cmd <exe>] ...` — Register a service in `manifest.yaml`.
+- `key-manager import <service> [--password | --slot <slot_id>]` — Encrypt and store a secret under Vault v2 `VMK` (or legacy v1 password).
+- `key-manager generate <service>` / `key-manager encrypt <ssh-service>` / `key-manager remove <service>` — Manage SSH keys and service definitions.

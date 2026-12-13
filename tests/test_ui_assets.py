@@ -264,3 +264,38 @@ def test_server_registers_ui_resources_with_built_bundles(
     assert contents[0].mime_type == "text/html;profile=mcp-app"
     expected = (UI_DIST_DIR / filename).read_text(encoding="utf-8")
     assert contents[0].content == expected
+
+
+def test_built_v2_bundles_include_compiled_v2_tool_bindings_and_no_storage():
+    """Verify rebuilt v2 bundles contain compiled v2 MCP tool bindings and zero browser storage."""
+    vault_html = (UI_DIST_DIR / "vault.html").read_text(encoding="utf-8")
+    unlock_card_html = (UI_DIST_DIR / "unlock-card.html").read_text(encoding="utf-8")
+
+    # Vault Console v2 bundle must include full v2 setup, slot management, and unlock bindings.
+    for tool_name in (
+        "km_app_vault_init",
+        "km_app_vault_migrate",
+        "km_app_vault_session",
+        "km_app_slot_enroll",
+        "km_app_slot_revoke",
+        "km_app_change_master_password",
+        "km_app_unlock",
+    ):
+        assert tool_name in vault_html, f"vault.html missing v2 tool binding {tool_name}"
+
+    # Unlock Card v2 bundle must include v2 unlock and import bindings.
+    for tool_name in ("km_app_unlock", "km_app_import_secret", "km_app_add_service"):
+        assert tool_name in unlock_card_html, (
+            f"unlock-card.html missing v2 tool binding {tool_name}"
+        )
+
+    # Both bundles must ship the compiled Google-auth least-friction fallback flow.
+    for filename, html in (("vault.html", vault_html), ("unlock-card.html", unlock_card_html)):
+        assert "Try another way" in html, (
+            f"{filename} missing compiled 'Try another way' least-friction unlock flow"
+        )
+
+    # Neither compiled bundle may reference blocked browser storage APIs.
+    for filename, html in (("vault.html", vault_html), ("unlock-card.html", unlock_card_html)):
+        for token in FORBIDDEN_BROWSER_STORAGE_TOKENS:
+            assert token not in html, f"{filename} must not reference {token}"

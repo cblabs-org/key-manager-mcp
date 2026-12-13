@@ -3,7 +3,7 @@ schema_version: 1
 programme_id: prog-vault-v2-system-auth
 title: Vault v2 Envelope Encryption, System Biometric/FIDO2 2FA & Security Hardening
 base_branch: feat/pr-04-fix-mcp-app-structured-output
-status: ACTIVE
+status: COMPLETED
 prs:
 - id: PR-05
   slug: pr-05-vault-v2-core-and-hardening
@@ -76,7 +76,23 @@ prs:
   - mcp-app-development
   - modern-web-guidance
   - plugin
-  status: APPROVED
+  status: GRADUATED
+  github_pr: null
+- id: PR-09
+  slug: pr-09-one-click-unlock-ux
+  title: One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix)
+  branch: feat/pr-09-one-click-unlock-ux
+  base_branch: feat/pr-08-ui-and-cli-v2
+  depends_on:
+  - PR-08
+  allowed_modules:
+  - ui/**
+  - key_manager/ui_dist/**
+  - tests/test_ui_assets.py
+  required_skills:
+  - mcp-app-development
+  - modern-web-guidance
+  status: GRADUATED
   github_pr: null
 ---
 

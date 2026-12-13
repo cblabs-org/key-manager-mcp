@@ -205,6 +205,106 @@
   align-items: start;
 }
 
+.uc-tap-primary-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.uc-tap-primary-btn {
+  width: 100%;
+  min-block-size: 40px;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.uc-tap-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+}
+
+.uc-slot-field {
+  min-inline-size: 0;
+}
+
+.uc-slot-select {
+  width: 100%;
+  min-inline-size: 0;
+}
+
+.uc-secondary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding-block-start: 6px;
+  border-block-start: 1px solid var(--color-border-secondary);
+}
+
+.uc-auth-toggle {
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.uc-auth-toggle:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.uc-tap-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  padding: 5px 10px;
+  border-radius: var(--km-radius-full);
+  border: 1px solid var(--color-border-info);
+  background: var(--color-background-info);
+  color: var(--color-text-info);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.uc-tap-dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: var(--km-radius-full);
+  background: var(--color-ring-info);
+  flex: none;
+  animation: uc-tap-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes uc-tap-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.8);
+  }
+}
+
+.uc-v2-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.uc-v2-tip {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .uc-field-pair {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -215,6 +315,10 @@
 @container unlock-card (inline-size >= 380px) {
   .uc-unlock-row {
     grid-template-columns: minmax(0, 1fr) minmax(130px, 165px);
+  }
+
+  .uc-tap-row--multi {
+    grid-template-columns: minmax(130px, 165px) minmax(0, 1fr);
   }
 }
 
@@ -421,7 +525,11 @@
 
 @media (pointer: coarse) {
   .uc-type-card,
-  .uc-details summary {
+  .uc-details summary,
+  .uc-slot-select,
+  .uc-tap-primary-btn,
+  .uc-secondary-actions .btn,
+  .uc-auth-toggle {
     min-block-size: 44px;
   }
 }
@@ -429,6 +537,26 @@
 @media (forced-colors: active) {
   .uc-type-card:has(> input:checked) {
     outline: 2px solid Highlight;
+  }
+
+  .uc-tap-primary-btn {
+    border: 1px solid Highlight;
+  }
+
+  .uc-auth-toggle {
+    border: 1px solid ButtonBorder;
+  }
+
+  .uc-secondary-actions {
+    border-block-start-color: CanvasText;
+  }
+
+  .uc-tap-status {
+    border: 1px solid Highlight;
+  }
+
+  .uc-tap-dot {
+    background: Highlight;
   }
 
   .uc-skeleton-line {
@@ -441,5 +569,9 @@
   .uc-skeleton-line {
     animation: none;
     background: var(--color-background-tertiary);
+  }
+
+  .uc-tap-dot {
+    animation: none;
   }
 }

@@ -30,6 +30,7 @@
 | [pr-05-vault-v2-core-and-hardening](../pr-05-vault-v2-core-and-hardening/PROJECT.md) | Vault v2 Envelope Core, Policy Pinning, Private SSH Agent & Cross-Platform Base | [PROJECT.md](../pr-05-vault-v2-core-and-hardening/PROJECT.md) |
 | [pr-06-macos-touchid-keychain](../pr-06-macos-touchid-keychain/PROJECT.md) | macOS Touch ID + Keychain Split-Key Unlock & Sleep Lifecycle Provider | [PROJECT.md](../pr-06-macos-touchid-keychain/PROJECT.md) |
 | [pr-07-fido2-and-windows-hello](../pr-07-fido2-and-windows-hello/PROJECT.md) | FIDO2 Hardware Key (hmac-secret for Titan/YubiKey) & Windows Hello Unlock Providers | [PROJECT.md](../pr-07-fido2-and-windows-hello/PROJECT.md) |
+| [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
 
 ## pyproject.toml
 
@@ -56,6 +57,8 @@
 |---|---|---|
 | [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
 | [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
+| [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
+| [pr-09-one-click-unlock-ux](../pr-09-one-click-unlock-ux/PROJECT.md) | One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix) | [PROJECT.md](../pr-09-one-click-unlock-ux/PROJECT.md) |
 
 ## key_manager/ui_dist/**
 
@@ -63,6 +66,8 @@
 |---|---|---|
 | [pr-02-mcp-app-ui](../pr-02-mcp-app-ui/PROJECT.md) | Interactive MCP App UI Bundles (Vault Dashboard & Inline Unlock Card) | [PROJECT.md](../pr-02-mcp-app-ui/PROJECT.md) |
 | [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
+| [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
+| [pr-09-one-click-unlock-ux](../pr-09-one-click-unlock-ux/PROJECT.md) | One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix) | [PROJECT.md](../pr-09-one-click-unlock-ux/PROJECT.md) |
 
 ## key_manager/ui_assets.py
 
@@ -75,6 +80,7 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-03-antigravity-plugin](../pr-03-antigravity-plugin/PROJECT.md) | Antigravity Plugin Packaging, Skill, Logo, Docs & Install Script | [PROJECT.md](../pr-03-antigravity-plugin/PROJECT.md) |
+| [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
 
 ## scripts/**
 
@@ -82,12 +88,14 @@
 |---|---|---|
 | [pr-03-antigravity-plugin](../pr-03-antigravity-plugin/PROJECT.md) | Antigravity Plugin Packaging, Skill, Logo, Docs & Install Script | [PROJECT.md](../pr-03-antigravity-plugin/PROJECT.md) |
 | [pr-06-macos-touchid-keychain](../pr-06-macos-touchid-keychain/PROJECT.md) | macOS Touch ID + Keychain Split-Key Unlock & Sleep Lifecycle Provider | [PROJECT.md](../pr-06-macos-touchid-keychain/PROJECT.md) |
+| [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
 
 ## README.md
 
 | Project | Scope | Context |
 |---|---|---|
 | [pr-03-antigravity-plugin](../pr-03-antigravity-plugin/PROJECT.md) | Antigravity Plugin Packaging, Skill, Logo, Docs & Install Script | [PROJECT.md](../pr-03-antigravity-plugin/PROJECT.md) |
+| [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
 
 ## tests/test_plugin_manifest.py
 
@@ -100,6 +108,7 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
+| [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
 
 ## tests/test_server.py
 
@@ -112,6 +121,7 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-04-fix-mcp-app-structured-output](../pr-04-fix-mcp-app-structured-output/PROJECT.md) | Fix km_app_* structured_output Envelope Wrapping & Client Unwrapping | [PROJECT.md](../pr-04-fix-mcp-app-structured-output/PROJECT.md) |
+| [pr-09-one-click-unlock-ux](../pr-09-one-click-unlock-ux/PROJECT.md) | One-Click Least-Friction Unlock UX (Google Auth Pattern & Tap State Fix) | [PROJECT.md](../pr-09-one-click-unlock-ux/PROJECT.md) |
 
 ## native/macos/**
 
@@ -124,3 +134,9 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-07-fido2-and-windows-hello](../pr-07-fido2-and-windows-hello/PROJECT.md) | FIDO2 Hardware Key (hmac-secret for Titan/YubiKey) & Windows Hello Unlock Providers | [PROJECT.md](../pr-07-fido2-and-windows-hello/PROJECT.md) |
+
+## key_manager/cli.py
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
