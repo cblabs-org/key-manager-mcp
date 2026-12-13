@@ -8,3 +8,16 @@ build/
 .pytest_cache/
 *.egg
 .eggs/
+ui/node_modules/
+ui/dist-tmp/
+ui/dist/
+ui/.vite/
+*.sock
+ipc.token
+ipc.json
+
+# Native macOS helper (Swift) local build outputs
+native/macos/build/
+native/macos/km-darwin-auth
+*.dSYM/
+.swiftpm/

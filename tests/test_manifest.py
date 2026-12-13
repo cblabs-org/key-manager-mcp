@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
-from key_manager.manifest import AuthConfig, Manifest, ServiceConfig, ServiceType
+from key_manager.manifest import (
+    SERVICE_NAME_RE,
+    AuthConfig,
+    Manifest,
+    PinnedPolicy,
+    ServiceConfig,
+    ServiceType,
+    validate_service_name,
+)
 
 SAMPLE_YAML = """\
 services:
@@ -326,3 +337,275 @@ class TestAuthConfig:
         assert svc.auth.base_url == "http://localhost:8080"
         assert svc.auth.header == "Token"
         assert svc.auth.prefix == "Bearer "
+
+
+class TestManifestHardening:
+    """Tests for permissions, atomic saves, and slug validation."""
+
+    def test_reexports_slug_validator(self):
+        assert SERVICE_NAME_RE.fullmatch("valid-svc_1.0")
+        assert validate_service_name("valid-svc_1.0") == "valid-svc_1.0"
+
+    def test_save_sets_permissions(self, tmp_path: Path):
+        km_dir = tmp_path / ".key-manager"
+        manifest_path = km_dir / "manifest.yaml"
+        manifest = Manifest(path=manifest_path)
+        manifest.add_service(ServiceConfig(name="svc", type=ServiceType.SECRET))
+        manifest.save()
+
+        assert stat.S_IMODE(km_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(manifest_path.stat().st_mode) == 0o600
+
+        nested_path = tmp_path / "fresh-sub" / "manifest.yaml"
+        nested = Manifest(path=nested_path)
+        nested.add_service(ServiceConfig(name="svc", type=ServiceType.SECRET))
+        nested.save()
+        assert stat.S_IMODE(nested_path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(nested_path.stat().st_mode) == 0o600
+
+    def test_atomic_save_preserves_existing_on_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        manifest_path = tmp_path / "manifest.yaml"
+        m1 = Manifest(path=manifest_path)
+        m1.add_service(ServiceConfig(name="first", type=ServiceType.SECRET))
+        m1.save()
+
+        m1.add_service(ServiceConfig(name="second", type=ServiceType.SECRET))
+
+        def boom(src, dst):
+            raise OSError("simulated replace failure")
+
+        monkeypatch.setattr(os, "replace", boom)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            m1.save()
+
+        # Existing manifest must remain intact and no .tmp-* files left behind
+        m2 = Manifest(path=manifest_path)
+        m2.load()
+        assert "first" in m2
+        assert "second" not in m2
+        assert list(tmp_path.glob(".tmp-*")) == []
+
+    @pytest.mark.parametrize(
+        "bad_name",
+        ["", "../foo", "/etc/passwd", ".hidden", "-dash", "has space", "a" * 65],
+    )
+    def test_slug_validation_everywhere(self, bad_name: str):
+        with pytest.raises(ValueError, match="Invalid service name"):
+            ServiceConfig(name=bad_name, type=ServiceType.SECRET)
+
+        manifest = Manifest()
+        with pytest.raises(ValueError, match="Invalid service name"):
+            manifest.get_service(bad_name)
+        with pytest.raises(ValueError, match="Invalid service name"):
+            manifest.remove_service(bad_name)
+
+        bad_yaml = f"services:\n  {bad_name!r}:\n    type: secret\n"
+        with pytest.raises(ValueError, match="Invalid service name"):
+            Manifest.from_yaml(bad_yaml)
+
+    def test_add_service_validates_mutated_name(self):
+        manifest = Manifest()
+        svc = ServiceConfig(name="good", type=ServiceType.SECRET)
+        svc.name = "../bad"
+        with pytest.raises(ValueError, match="Invalid service name"):
+            manifest.add_service(svc)
+
+
+class TestVaultV2PolicyAndCanonicalManifest:
+    """Tests for v2 ServiceConfig policy fields, PinnedPolicy, canonical bytes, and SSH resolution."""
+
+    def test_service_config_v2_defaults_and_allow_shell_rules(self):
+        default_svc = ServiceConfig(name="plain", type=ServiceType.SECRET)
+        assert default_svc.allowed_commands == []
+        assert default_svc.allow_shell is True
+        assert default_svc.lock_on_sleep is False
+        assert default_svc.confirm_each_use is False
+        assert default_svc.ssh_managed_in_vault is False
+        assert "allowed_commands" not in default_svc.to_dict()
+        assert "allow_shell" not in default_svc.to_dict()
+
+        restricted = ServiceConfig(
+            name="restricted",
+            type=ServiceType.SECRET,
+            allowed_commands=["  curl  ", "/usr/bin/jq"],
+        )
+        assert restricted.allowed_commands == ["curl", "/usr/bin/jq"]
+        assert restricted.allow_shell is False
+        # Default allow_shell=False for non-empty allowed_commands omits redundant key
+        assert restricted.to_dict()["allowed_commands"] == ["curl", "/usr/bin/jq"]
+        assert "allow_shell" not in restricted.to_dict()
+
+        no_shell_empty = ServiceConfig(
+            name="noshell",
+            type=ServiceType.SECRET,
+            allow_shell=False,
+        )
+        assert no_shell_empty.allow_shell is False
+        assert no_shell_empty.to_dict()["allow_shell"] is False
+
+        with pytest.raises(ValueError, match="allow_shell cannot be True"):
+            ServiceConfig(
+                name="bad-combo",
+                type=ServiceType.SECRET,
+                allowed_commands=["curl"],
+                allow_shell=True,
+            )
+
+    @pytest.mark.parametrize(
+        "bad_commands",
+        [
+            "curl",
+            [123],
+            [""],
+            ["   "],
+            ["curl\x00"],
+            ["curl\nrm"],
+            ["curl\x7f"],
+        ],
+    )
+    def test_allowed_commands_validation_rejects_invalid_entries(self, bad_commands):
+        with pytest.raises(ValueError, match="allowed_commands"):
+            ServiceConfig(
+                name="bad-cmds",
+                type=ServiceType.SECRET,
+                allowed_commands=bad_commands,  # type: ignore[arg-type]
+            )
+
+    def test_v2_policy_yaml_round_trip(self, tmp_path: Path):
+        manifest_path = tmp_path / "manifest.yaml"
+        m1 = Manifest(path=manifest_path)
+        svc = ServiceConfig(
+            name="deploy-api",
+            type=ServiceType.SECRET,
+            vault_file="deploy-api.enc",
+            env_var="DEPLOY_TOKEN",
+            auth=AuthConfig(base_url="https://api.example.com", header="X-Api-Key", prefix=""),
+            allowed_commands=["deploy-cli", "/usr/local/bin/check"],
+            lock_on_sleep=True,
+            confirm_each_use=True,
+            ssh_managed_in_vault=False,
+            metadata={"env": "prod"},
+        )
+        ssh_svc = ServiceConfig(
+            name="pi-ssh",
+            type=ServiceType.SSH,
+            ssh_host="pi-build",
+            ssh_managed_in_vault=True,
+            lock_on_sleep=True,
+        )
+        m1.add_service(svc)
+        m1.add_service(ssh_svc)
+        m1.save()
+
+        m2 = Manifest(path=manifest_path)
+        m2.load()
+        loaded_svc = m2.get_service("deploy-api")
+        assert loaded_svc == svc
+        assert loaded_svc.metadata == {"env": "prod"}
+        assert loaded_svc.allow_shell is False
+        assert loaded_svc.lock_on_sleep is True
+        assert loaded_svc.confirm_each_use is True
+
+        loaded_ssh = m2.get_service("pi-ssh")
+        assert loaded_ssh == ssh_svc
+        assert loaded_ssh.ssh_managed_in_vault is True
+
+    def test_pinned_policy_snapshot_is_frozen(self):
+        svc = ServiceConfig(
+            name="hermes",
+            type=ServiceType.SECRET,
+            env_var="HERMES_KEY",
+            auth=AuthConfig(base_url="http://127.0.0.1:8642", header="Authorization", prefix="Bearer "),
+            allowed_commands=["curl"],
+            lock_on_sleep=True,
+            confirm_each_use=True,
+        )
+        snap = svc.policy_snapshot()
+        assert isinstance(snap, PinnedPolicy)
+        assert snap.type == "secret"
+        assert snap.base_url == "http://127.0.0.1:8642"
+        assert snap.auth_header == "Authorization"
+        assert snap.auth_prefix == "Bearer "
+        assert snap.env_var == "HERMES_KEY"
+        assert snap.allowed_commands == ("curl",)
+        assert snap.allow_shell is False
+        assert snap.lock_on_sleep is True
+        assert snap.confirm_each_use is True
+        assert snap.ssh_managed_in_vault is False
+
+        with pytest.raises(FrozenInstanceError):
+            snap.allow_shell = True  # type: ignore[misc]
+
+    def test_canonical_bytes_and_sha256_order_independent(self):
+        svc_a = ServiceConfig(name="alpha", type=ServiceType.SECRET, env_var="A_KEY")
+        svc_b = ServiceConfig(
+            name="beta",
+            type=ServiceType.SSH,
+            ssh_host="pi",
+            lock_on_sleep=True,
+        )
+
+        m1 = Manifest()
+        m1.add_service(svc_a)
+        m1.add_service(svc_b)
+
+        m2 = Manifest()
+        m2.add_service(svc_b)
+        m2.add_service(svc_a)
+
+        assert m1.canonical_bytes() == m2.canonical_bytes()
+        assert m1.canonical_sha256() == m2.canonical_sha256()
+
+        m2.add_service(
+            ServiceConfig(
+                name="beta",
+                type=ServiceType.SSH,
+                ssh_host="pi",
+                lock_on_sleep=False,
+            )
+        )
+        assert m1.canonical_bytes() != m2.canonical_bytes()
+        assert m1.canonical_sha256() != m2.canonical_sha256()
+
+    def test_resolve_ssh_service(self):
+        m = Manifest()
+        pi1 = ServiceConfig(name="pi-one", type=ServiceType.SSH, ssh_host="pi")
+        pi2 = ServiceConfig(name="pi-two", type=ServiceType.SSH, ssh_host="pi")
+        nas = ServiceConfig(name="nas-ssh", type=ServiceType.SSH, ssh_host="nas")
+        api = ServiceConfig(name="api-svc", type=ServiceType.SECRET, env_var="API")
+        no_host_ssh = ServiceConfig(name="unconfigured-ssh", type=ServiceType.SSH)
+        m.add_service(pi1)
+        m.add_service(nas)
+        m.add_service(api)
+        m.add_service(no_host_ssh)
+
+        # Unique host match
+        assert m.resolve_ssh_service("nas") == nas
+
+        # Unknown host -> KeyError
+        with pytest.raises(KeyError, match="unknown-host"):
+            m.resolve_ssh_service("unknown-host")
+
+        # Empty host -> KeyError (must not match unconfigured-ssh)
+        with pytest.raises(KeyError):
+            m.resolve_ssh_service("")
+
+        # Ambiguous host -> ValueError
+        m.add_service(pi2)
+        with pytest.raises(ValueError, match="Multiple SSH services"):
+            m.resolve_ssh_service("pi")
+
+        # Explicit service resolves ambiguity
+        assert m.resolve_ssh_service("pi", service="pi-two") == pi2
+
+        # Explicit service validation errors
+        with pytest.raises(KeyError):
+            m.resolve_ssh_service("pi", service="missing")
+        with pytest.raises(ValueError, match="expected 'ssh'"):
+            m.resolve_ssh_service("pi", service="api-svc")
+        with pytest.raises(ValueError, match="configured for host"):
+            m.resolve_ssh_service("wrong-host", service="pi-one")
+        with pytest.raises(ValueError, match="configured for host"):
+            m.resolve_ssh_service("", service="unconfigured-ssh")
