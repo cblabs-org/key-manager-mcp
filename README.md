@@ -1,12 +1,84 @@
-# Key Manager MCP (`key-manager-mcp`)
+<p align="center">
+  <img src="docs/assets/hero-banner.svg" alt="Key Manager — Let AI agents use your APIs, CLIs, and SSH hosts without ever exposing your secrets." width="100%" />
+</p>
 
-Vault v2 envelope-encrypted credential vault, biometric & FIDO2 hardware-key tap unlock, policy-pinned zero-leakage execution proxy, interactive MCP App UI (`open_vault`, `request_unlock`), and Antigravity plugin (`key-manager_vault`) for AI agents.
+<p align="center">
+  <a href="https://github.com/cblabs-org/key-manager-mcp/actions/workflows/ci.yml"><img src="https://github.com/cblabs-org/key-manager-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-34D399.svg" alt="License: Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-6366F1.svg" alt="Python 3.11+" />
+  <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Linux%20%7C%20Windows-0EA5E9.svg" alt="macOS | Linux | Windows" />
+</p>
 
-Agents discover configured services, request time-bounded unlocks through an isolated UI or terminal CLI, and execute HTTP requests, environment-injected commands, or SSH commands without ever receiving raw secrets, Master Passwords, or SSH passphrases.
+**Key Manager** is a local credential vault and zero-leakage execution proxy for AI agents (**Google Antigravity**, **Claude Desktop**, **Cursor**, and any MCP client). Instead of pasting API tokens into `.env` files, `mcp_config.json`, or chat prompts, you keep secrets sealed on disk, unlock them on demand with **Touch ID**, a **FIDO2 security key** (Google Titan / YubiKey), or **Windows Hello**, and let the agent work through a host-side proxy — **so the model never sees your raw credentials.**
 
 ---
 
-## Quick Start
+## See It in Action
+
+### 1. Inline 1-Click Unlock Cards Right in Chat
+When an agent needs a locked credential, it calls `request_unlock` to drop a compact interactive card straight into the conversation — showing the exact execution policy (`URL`, `Allowed Commands`, `Confirm each use`, `Lock on sleep`) before you tap to approve:
+
+<p align="center">
+  <img src="docs/assets/inline-unlock-cards.png" alt="Inline 1-click Touch ID unlock prompt in chat and active TTL countdown card" width="100%" />
+</p>
+
+### 2. Full Vault Console in the Side Pane
+Open the **Key Manager Vault Console** (`open_vault`) at any time to register services, enroll Touch ID / FIDO2 / Windows Hello slots, monitor live TTL countdowns, inspect the sanitized **Activity Log**, or lock everything in a single click:
+
+<p align="center">
+  <img src="docs/assets/vault-console.png" alt="Key Manager Vault Console showing unlocked countdowns, 1-click unlock cards, and Vault v2 status" width="100%" />
+</p>
+
+---
+
+## Why Key Manager?
+
+Giving coding and ops agents real-world access usually forces an uncomfortable choice between **friction** and **credential exposure**:
+
+| Typical Agent Setup | With Key Manager |
+|---|---|
+| Plaintext API keys sitting in `.env` files, shell profiles, or `mcp_config.json` where agents (or prompt injections) can read them | Secrets stay **AES-256-GCM encrypted at rest** and unlock into process memory only for a bounded TTL (`30m` to `7d`) |
+| One stray `env`, `printenv`, HTTP redirect, or verbose error leaks the raw token into the LLM context window | **Host-side execution proxy** injects headers/env vars outside the LLM and scrubs raw, Base64, and URL-encoded secrets from all outputs |
+| Ambient `SSH_AUTH_SOCK` leaves production SSH keys exposed to every local process all day | **Isolated private `ssh-agent`** loads keys only while unlocked, disables forwarding, and pins ephemeral public keys per host |
+| Typing passwords into terminals or pasting secrets into chat | **1-click physical presence** via Touch ID, YubiKey / Google Titan, or Windows Hello inside an isolated MCP App UI (with full terminal CLI support) |
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    Agent["AI Agent (LLM)"]
+    UI["1-Click Unlock UI / CLI (Touch ID · FIDO2 · Hello)"]
+    Proxy["Key Manager Vault & Proxy (RAM Store + Scrubber)"]
+    Targets["External APIs · CLIs · SSH Hosts"]
+
+    Agent -->|"1. list_credentials / request_unlock"| Proxy
+    UI -->|"2. Physical tap unlocks for TTL"| Proxy
+    Agent -->|"3. authenticated_request / run_with_credential / ssh_command"| Proxy
+    Proxy -->|"4. Injects secret on host"| Targets
+    Targets -->|"Raw response"| Proxy
+    Proxy -->|"5. Scrubbed output (zero raw secrets)"| Agent
+```
+
+1. **Discover without secrets:** The agent calls `list_credentials` and sees service names (`stripe-live`, `prod-bastion`), lock status, and allowed targets — never secret values.
+2. **Unlock with physical presence:** If locked, the agent calls `request_unlock("stripe-live", ttl="1h")`. You tap **Touch ID**, your **YubiKey / Titan key**, or **Windows Hello** (or run `key-manager unlock` in any terminal).
+3. **Execute across a strict boundary:**
+   - **HTTP APIs (`authenticated_request`):** Auth headers are injected only for requests matching the service's pinned `base_url` origin and path prefix (redirects disabled).
+   - **CLI tools (`run_with_credential`):** Secrets are injected into `env_var` via direct execution (`shell=False` by default) and optional `allowed_commands` binary pinning (e.g. only `gh` or `aws`).
+   - **Remote servers (`ssh_command`):** Commands run through Key Manager's dedicated `ssh-agent` with `ForwardAgent=no` and `IdentitiesOnly=yes`.
+4. **Auto-expire & sleep-lock:** Credentials vanish from memory automatically when their TTL expires, when you click **Lock All**, or when your laptop enters system sleep (`lock_on_sleep: true`).
+
+### Capabilities at a Glance
+
+- **Hardware & Biometric 2FA (`Vault v2`):** Split-key slots for **macOS Touch ID**, **FIDO2 `hmac-secret` security keys** (multiple primary + backup keys), and **Windows Hello**, backed by a universal **Argon2id Master Password** recovery slot.
+- **High-Risk Per-Call Presence (`confirm_each_use`):** Require a live biometric or security-key tap on *every single* HTTP, CLI, or SSH call for production services.
+- **Tamper-Evident Policy (`manifest_mac`):** `manifest.yaml` is `HMAC-SHA256` signed under your vault key so unauthorized edits to `base_url`, `env_var`, or `allowed_commands` fail closed immediately.
+- **Antigravity Mechanical Guardrails:** Ships as a ready-to-install Antigravity plugin (`key-manager_vault`) with a `PreToolUse` security hook that mechanically blocks agents from reading `~/.key-manager/*` or running environment-dumping commands.
+
+---
+
+## Quick Start (2 Minutes)
 
 ### 1. Prerequisites
 
@@ -66,7 +138,9 @@ key-manager unlock openai 4h
 
 ---
 
-## Security Architecture (Vault v2 & Split-Key 2FA)
+## Technical Reference
+
+### Security Architecture (Vault v2 & Split-Key 2FA)
 
 - **Vault v2 Envelope Encryption (`~/.key-manager/vault/vault.meta.json` + `KMV2\x02` blobs):**
   - A 256-bit random **Vault Master Key (`VMK`)** is generated at initialization and reconstructed only ephemerally inside zeroable `bytearray(32)` buffers during active unlock/import operations.
@@ -102,9 +176,9 @@ key-manager unlock openai 4h
 
 ---
 
-## MCP App Features & Tools
+### MCP App Features & Tools
 
-### Interactive `ui://` MCP Apps (`text/html;profile=mcp-app`)
+#### Interactive `ui://` MCP Apps (`text/html;profile=mcp-app`)
 
 - **`open_vault(filter=None, focus_service=None)` -> `ui://key-manager/vault.html`**
   Registered with Antigravity `com.google.antigravity/ui` entrypoints (`aux_pane` and `global`, titled `"Key Manager"`). Provides the full Vault Console:
@@ -118,7 +192,7 @@ key-manager unlock openai 4h
   - `locked`, `unknown` (inline registration + execution policy disclosure + import + unlock), and `already_unlocked` (live TTL + tap/password **Extend TTL** + **Continue in chat**).
   - Always includes non-secret terminal CLI instructions in `content` for non-UI clients.
 
-### Model-Facing Discovery & Execution Proxy Tools
+#### Model-Facing Discovery & Execution Proxy Tools
 
 | Tool | Signature / Parameters | Purpose |
 |---|---|---|
@@ -128,7 +202,7 @@ key-manager unlock openai 4h
 | `run_with_credential` | `(service, command, timeout=30)` | Runs a command with the unlocked secret injected into `env_var`, executing directly (`shell=False`) by default or enforcing `allowed_commands` (`timeout` `1..300`). |
 | `ssh_command` | `(host, command, timeout=30, service=None)` | Executes a non-interactive SSH command via `PrivateSshAgent` (`BatchMode=yes`, `ForwardAgent=no`, `IdentitiesOnly=yes`, `--` separator, `timeout` `1..300`). |
 
-### App-Only Capability-Gated Tools (`io.modelcontextprotocol/ui`)
+#### App-Only Capability-Gated Tools (`io.modelcontextprotocol/ui`)
 
 All `km_app_*` tools declare `meta={"ui": {"visibility": ["app"]}}` and verify the `io.modelcontextprotocol/ui` client capability on the server:
 
@@ -141,7 +215,7 @@ All `km_app_*` tools declare `meta={"ui": {"visibility": ["app"]}}` and verify t
 
 ---
 
-## Antigravity Plugin Bundle Details
+### Antigravity Plugin Bundle Details
 
 ```text
 plugin/
@@ -160,7 +234,7 @@ Installer flags for `scripts/install_plugin.py`: `--dry-run`, `--copy`, `--force
 
 ---
 
-## CLI Reference (Vault v2)
+### CLI Reference (Vault v2)
 
 The `key-manager` CLI communicates with the running MCP server over authenticated local IPC (`~/.key-manager/sock` + `~/.key-manager/ipc.token`, or loopback TCP on Windows) and reads secrets/passwords interactively via `getpass`:
 
@@ -194,7 +268,7 @@ Common `add` / `generate` options:
 
 ---
 
-## Environment Variables
+### Environment Variables
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -204,7 +278,7 @@ Common `add` / `generate` options:
 
 ---
 
-## Troubleshooting
+### Troubleshooting
 
 - **macOS Keychain password prompt for `km-darwin-auth` after upgrading:**
   Because ad-hoc-signed binaries are ACL-pinned to their CDHash in macOS's login Keychain, upgrading `km-darwin-auth` changes the binary hash and causes macOS Keychain to prompt for your Mac login password. Click **Deny** and re-enroll Touch ID once (`open_vault` -> **Security & Key Slots** -> Revoke & Enroll, or `key-manager slot remove macos-touchid && key-manager slot add macos_touchid`) so fresh `.tap` / `.session` items are created under the new signature.
@@ -217,7 +291,7 @@ Common `add` / `generate` options:
 
 ---
 
-## Local UI Development & Testing
+### Local UI Development & Testing
 
 Frontend sources live in `ui/` (TypeScript + `@modelcontextprotocol/ext-apps` + Vite + `vite-plugin-singlefile`) and compile into self-contained zero-network single-file HTML bundles under `key_manager/ui_dist/`:
 
@@ -233,7 +307,7 @@ For fast UI iteration without restarting the MCP server, point `KEY_MANAGER_UI_D
 export KEY_MANAGER_UI_DIR=/path/to/key-manager-mcp/key_manager/ui_dist
 ```
 
-### Running Tests & Validation
+#### Running Tests & Validation
 
 ```bash
 cd ui && npm run typecheck && npm test && npm run build

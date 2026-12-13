@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="156" viewBox="0 0 960 156" fill="none" role="img" aria-label="Key Manager — Zero-Leakage Credential Vault and Hardware-Tap Proxy for AI Agents">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="960" y2="156" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1120" />
+      <stop offset="55%" stop-color="#0F172A" />
+      <stop offset="100%" stop-color="#131C31" />
+    </linearGradient>
+    <radialGradient id="glowIndigo" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(110 78) rotate(0) scale(210 130)">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(830 36) rotate(0) scale(240 120)">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Card frame -->
+  <rect x="1" y="1" width="958" height="154" rx="16" fill="url(#bg)" stroke="#1E293B" stroke-width="2" />
+  <rect x="1" y="1" width="958" height="154" rx="16" fill="url(#glowIndigo)" />
+  <rect x="1" y="1" width="958" height="154" rx="16" fill="url(#glowEmerald)" />
+
+  <!-- Subtle decorative security grid accent on right -->
+  <g opacity="0.22" stroke="#334155" stroke-width="1">
+    <circle cx="884" cy="78" r="54" stroke-dasharray="4 6" />
+    <circle cx="884" cy="78" r="82" stroke-dasharray="3 8" />
+  </g>
+
+  <!-- Key Manager Vault Emblem (scaled cleanly from plugin/assets/logo.svg) -->
+  <g transform="translate(26, 22) scale(0.875)">
+    <rect x="16" y="16" width="96" height="96" rx="22" fill="#0F172A" stroke="#6366F1" stroke-width="4" />
+    <rect x="24" y="24" width="80" height="80" rx="15" fill="#1E293B" stroke="#475569" stroke-width="1.75" />
+    <circle cx="64" cy="64" r="29" stroke="#10B981" stroke-width="3.5" stroke-dasharray="138 14" stroke-linecap="round" transform="rotate(-45 64 64)" />
+    <line x1="64" y1="30" x2="64" y2="34" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" />
+    <line x1="64" y1="94" x2="64" y2="98" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" />
+    <line x1="30" y1="64" x2="34" y2="64" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" />
+    <line x1="94" y1="64" x2="98" y2="64" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" />
+    <circle cx="64" cy="51" r="10.5" fill="#0F172A" stroke="#F8FAFC" stroke-width="4.5" />
+    <circle cx="64" cy="51" r="3.2" fill="#34D399" />
+    <rect x="61.5" y="61" width="5" height="24" rx="2.5" fill="#F8FAFC" />
+    <rect x="65" y="70" width="9" height="4.5" rx="1.75" fill="#34D399" />
+    <rect x="65" y="78" width="6.5" height="4.5" rx="1.75" fill="#F8FAFC" />
+  </g>
+
+  <!-- Title & Tagline -->
+  <text x="156" y="54" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="28" font-weight="700" letter-spacing="-0.4">Key Manager</text>
+  <rect x="336" y="34" width="60" height="24" rx="12" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.45" stroke-width="1" />
+  <text x="366" y="50" text-anchor="middle" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="600">v1.0.0</text>
+
+  <text x="156" y="83" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="15.5" font-weight="400">Let AI agents use your APIs, CLIs, and SSH hosts — without ever exposing your secrets.</text>
+
+  <!-- Capability Pills -->
+  <g transform="translate(156, 102)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="500">
+    <rect x="0" y="0" width="248" height="26" rx="13" fill="#1E293B" stroke="#334155" stroke-width="1" />
+    <circle cx="14" cy="13" r="3.5" fill="#34D399" />
+    <text x="25" y="17" fill="#E2E8F0">Touch ID · FIDO2 Key · Windows Hello</text>
+
+    <rect x="258" y="0" width="246" height="26" rx="13" fill="#1E293B" stroke="#334155" stroke-width="1" />
+    <circle cx="272" cy="13" r="3.5" fill="#818CF8" />
+    <text x="283" y="17" fill="#E2E8F0">Zero-Leakage HTTP · CLI · SSH Proxy</text>
+
+    <rect x="514" y="0" width="208" height="26" rx="13" fill="#1E293B" stroke="#334155" stroke-width="1" />
+    <circle cx="528" cy="13" r="3.5" fill="#38BDF8" />
+    <text x="539" y="17" fill="#E2E8F0">Antigravity Plugin + MCP Apps</text>
+  </g>
+</svg>
