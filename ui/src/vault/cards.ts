@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/vault/cards.ts
+ * Description: Vault Console service card renderer, signature-diff DOM updater,
+ *              live TTL ticker, and 1-click tap / drawer unlock controls.
+ * Exported API: renderServiceCardsGrid, tickServiceCardCountdowns, ServiceCardsCallbacks
+ */
+
 import { clearElement, el } from "../shared/dom";
 import {
   computeProgressRatio,
@@ -96,6 +106,7 @@ function buildCardSignature(
     svc.lock_on_sleep ?? null,
     svc.confirm_each_use ?? null,
     svc.allowed_commands ?? null,
+    svc.allow_shell ?? null,
     svc.ssh_managed_in_vault ?? null,
     ui.detailsOpen,
     ui.openDrawer,
@@ -183,6 +194,32 @@ function renderPolicyBadges(svc: ServiceSummary): HTMLElement | null {
         `Allowed cmds: ${preview}`,
       ),
     );
+  } else if (svc.type === "secret" && svc.env_var) {
+    if (svc.allow_shell === true) {
+      pills.push(
+        el(
+          "span",
+          {
+            className: "badge badge-warning",
+            title:
+              "run_with_credential executes through a host shell (shell=True).",
+          },
+          "Unrestricted shell",
+        ),
+      );
+    } else {
+      pills.push(
+        el(
+          "span",
+          {
+            className: "badge badge-info",
+            title:
+              "run_with_credential executes directly with shell=False (no shell metacharacters).",
+          },
+          "Direct exec (no shell)",
+        ),
+      );
+    }
   }
 
   if (pills.length === 0) {

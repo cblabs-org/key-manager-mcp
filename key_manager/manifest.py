@@ -1,8 +1,15 @@
-"""Service registry module for key-manager-mcp.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/manifest.py
 
-Reads and writes ~/.key-manager/manifest.yaml which defines what services
-exist and how their credentials are used. The manifest contains ZERO secrets —
-only metadata.
+Service registry module for ``key-manager-mcp`` managing ``~/.key-manager/manifest.yaml``.
+Persists only non-secret metadata, HTTP/SSH endpoints, execution policies, and canonical bytes
+for Vault v2 HMAC verification.
+
+Exported API Summary:
+  - ServiceType, AuthConfig, PinnedPolicy, ServiceConfig, Manifest: Registry models and persistence.
+  - validate_env_var_name, FORBIDDEN_ENV_VARS, FORBIDDEN_ENV_VAR_PREFIXES: Safe env var validation.
 """
 
 from __future__ import annotations
@@ -12,12 +19,57 @@ from enum import Enum
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 import yaml
 
 from key_manager.platform_sec import atomic_write_bytes, secure_mkdir
 from key_manager.vault import SERVICE_NAME_RE, validate_service_name
+
+ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+FORBIDDEN_ENV_VAR_PREFIXES: tuple[str, ...] = ("LD_", "DYLD_", "KEY_MANAGER_")
+FORBIDDEN_ENV_VARS: frozenset[str] = frozenset(
+    {
+        "PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "NODE_OPTIONS",
+        "BASH_ENV",
+        "ENV",
+        "PROMPT_COMMAND",
+        "GIT_SSH_COMMAND",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "SSH_AUTH_SOCK",
+        "SSH_AGENT_PID",
+        "HOME",
+        "SHELL",
+        "IFS",
+        "CDPATH",
+        "CURL_CA_BUNDLE",
+        "SSLKEYLOGFILE",
+        "KEY_MANAGER_DIR",
+        "KEY_MANAGER_UI_DIR",
+        "KEY_MANAGER_DARWIN_SWIFT_SRC",
+        "KEY_MANAGER_REPO_ROOT",
+    }
+)
+
+
+def validate_env_var_name(name: str) -> str:
+    """Validate that an env_var name is a safe POSIX identifier and not linker/runtime-sensitive."""
+    if not isinstance(name, str) or not ENV_VAR_NAME_RE.fullmatch(name):
+        raise ValueError(
+            "Invalid env_var: must match ^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+        )
+    upper = name.upper()
+    if upper in FORBIDDEN_ENV_VARS or upper.startswith(FORBIDDEN_ENV_VAR_PREFIXES):
+        raise ValueError(
+            f"Forbidden env_var '{name}': cannot override runtime, shell, or linker variables"
+        )
+    return name
 
 
 class ServiceType(str, Enum):
@@ -118,6 +170,8 @@ class ServiceConfig:
             self.type = ServiceType(self.type)
         if isinstance(self.auth, dict):
             self.auth = AuthConfig.from_dict(self.auth)
+        if self.env_var:
+            validate_env_var_name(self.env_var)
         if self.key_path:
             self.key_path = str(Path(self.key_path).expanduser())
         if self.token_path:
@@ -140,7 +194,7 @@ class ServiceConfig:
         self.allowed_commands = normalized_commands
 
         if self.allow_shell is None:
-            self.allow_shell = len(self.allowed_commands) == 0
+            self.allow_shell = False
         else:
             self.allow_shell = bool(self.allow_shell)
             if self.allowed_commands and self.allow_shell is True:
@@ -151,6 +205,15 @@ class ServiceConfig:
         self.lock_on_sleep = bool(self.lock_on_sleep)
         self.confirm_each_use = bool(self.confirm_each_use)
         self.ssh_managed_in_vault = bool(self.ssh_managed_in_vault)
+
+    @property
+    def execution_mode(self) -> str:
+        """Return effective execution isolation mode for ``run_with_credential``."""
+        if self.allowed_commands:
+            return "allowlisted"
+        if self.allow_shell:
+            return "unrestricted_shell"
+        return "direct_exec"
 
     def to_dict(self) -> dict[str, Any]:
         """Convert service configuration to dictionary for YAML serialization."""
@@ -179,8 +242,8 @@ class ServiceConfig:
             d["metadata"] = self.metadata
         if self.allowed_commands:
             d["allowed_commands"] = list(self.allowed_commands)
-        if self.allow_shell != (len(self.allowed_commands) == 0):
-            d["allow_shell"] = bool(self.allow_shell)
+        if self.allow_shell:
+            d["allow_shell"] = True
         if self.lock_on_sleep:
             d["lock_on_sleep"] = True
         if self.confirm_each_use:

@@ -1,18 +1,15 @@
-"""Encrypted credential storage supporting Vault v2 Envelope AEAD and legacy v1 Fernet.
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/vault.py
 
-Vault v2 (`vault.meta.json` + `b"KMV2\\x02"` service files):
-- Two-tier envelope encryption around an ephemeral 256-bit random Vault Master Key
-  (`VMK`), reconstructed in zeroable `bytearray(32)` buffers only during active
-  vault operations.
-- Multi-slot key wrapping (`Argon2id` Master Password universal fallback +
-  `Share_session XOR Share_tap` -> `HKDF-SHA256` -> `AES-256-GCM` tap slots).
-- Per-service `AES-256-GCM` AEAD under `HKDF-SHA256(VMK, salt=vault_id,
-  info=f"km:v2:dek:{service}")` with `AAD = f"km:v2:secret:{vault_id}:{service}"`.
-- `HMAC-SHA256` manifest integrity tag (`manifest_mac`) and atomic v1 -> v2 migration.
+Encrypted credential storage supporting Vault v2 Envelope AEAD (``KMV2\\x02`` blobs
+with HKDF-SHA256 per-service DEKs, ``AES-256-GCM`` AAD binding, multi-slot VMK
+wrapping, and fail-closed ``HMAC-SHA256`` ``manifest_mac`` integrity) plus legacy v1 Fernet.
 
-Vault v1 legacy compatibility (`salt (16 bytes) || fernet_token`):
-- Preserved seamlessly when `vault.meta.json` is absent, and readable on unmigrated
-  `.enc` files even after v2 initialization.
+Exported API Summary:
+  - Vault: Vault v2 and legacy v1 encryption, migration, slot management, and manifest HMAC operations.
+  - validate_service_name, SERVICE_NAME_RE, DEFAULT_ARGON2_*: Slug validation and crypto constants.
 """
 
 from __future__ import annotations
@@ -533,7 +530,7 @@ class Vault:
         """Verify ``canonical_manifest_bytes`` against `vault.meta.json` `manifest_mac`."""
         meta = self.load_metadata()
         if meta.manifest_mac is None:
-            return True
+            return False
         expected = self.compute_manifest_mac(
             vmk, meta.vault_id, canonical_manifest_bytes
         )

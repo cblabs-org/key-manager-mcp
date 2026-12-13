@@ -1,15 +1,15 @@
-"""FIDO2 CTAP2 ``hmac-secret`` unlock provider for Google Titan & YubiKey (``fido2_hmac``).
+"""Key Manager MCP (c) 2026 CB Labs
+https://github.com/matthewmcneill/key-manager-mcp
+SPDX-License-Identifier: Apache-2.0
+Module: key_manager/providers/fido2_provider.py
 
-Supports dual transports without requiring Administrator privileges on Windows:
-- **Windows (``win32`` non-Admin):** routes through native ``webauthn.dll`` via
-  :class:`fido2.client.windows.WindowsClient` with ``allow_hmac_secret=True``.
-- **macOS / Linux / elevated fallback:** enumerates USB/NFC authenticators via
-  :class:`fido2.hid.CtapHidDevice` and :class:`fido2.client.Fido2Client` with
-  :class:`fido2.ctap2.extensions.HmacSecretExtension(allow_hmac_secret=True)`.
+FIDO2 CTAP2 ``hmac-secret`` unlock provider for hardware security keys such as Google Titan
+and YubiKey (``fido2_hmac``). Routes through native ``webauthn.dll`` on non-Admin Windows and
+USB/NFC HID via ``fido2`` on macOS/Linux without touching ``sys.stdin``.
 
-Never uses ``fido2``'s stdin-reading ``CliInteraction`` (which would corrupt the
-headless MCP ``stdio`` JSON-RPC transport) and never logs or persists secret key
-shares in plaintext exceptions or status strings.
+Exported API Summary:
+  - Fido2HmacProvider: Multi-key CTAP2 ``hmac-secret`` split-key UnlockProvider.
+  - RP_ID, RP_NAME, KEYCHAIN_SERVICE_PREFIX: FIDO2 relying party and session store identifiers.
 """
 
 from __future__ import annotations

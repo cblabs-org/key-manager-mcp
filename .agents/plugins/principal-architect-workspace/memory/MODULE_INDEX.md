@@ -145,3 +145,21 @@
 | Project | Scope | Context |
 |---|---|---|
 | [pr-08-ui-and-cli-v2](../pr-08-ui-and-cli-v2/PROJECT.md) | MCP App UI v2 (Setup, Tap-to-Unlock, Slot Manager), CLI v2 & Plugin Docs | [PROJECT.md](../pr-08-ui-and-cli-v2/PROJECT.md) |
+
+## ui/src/vault/main.ts
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-11-rename-activity-log](../pr-11-rename-activity-log/PROJECT.md) | Rename UI Audit Log Tab to Activity Log (Session-Scoped) | [PROJECT.md](../pr-11-rename-activity-log/PROJECT.md) |
+
+## ui/src/vault/audit-table.ts
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-11-rename-activity-log](../pr-11-rename-activity-log/PROJECT.md) | Rename UI Audit Log Tab to Activity Log (Session-Scoped) | [PROJECT.md](../pr-11-rename-activity-log/PROJECT.md) |
+
+## key_manager/ui_dist/vault.html
+
+| Project | Scope | Context |
+|---|---|---|
+| [pr-11-rename-activity-log](../pr-11-rename-activity-log/PROJECT.md) | Rename UI Audit Log Tab to Activity Log (Session-Scoped) | [PROJECT.md](../pr-11-rename-activity-log/PROJECT.md) |

@@ -1,3 +1,13 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/unlock-card/main.ts
+ * Description: Entrypoint for the compact inline Unlock Card (`unlock-card.html`),
+ *              wiring MCP App tool lifecycle events and live 1s TTL ticking.
+ * Exported API: Bundle entrypoint (auto-initializes on DOM root `#app`).
+ */
+
 import "../styles/tokens.css";
 import "../styles/unlock-card.css";
 import {
@@ -33,7 +43,7 @@ async function main(): Promise<void> {
 
   const client = createKeyManagerClient({
     name: "key-manager-unlock-card",
-    version: "0.1.0",
+    version: "1.0.0",
   });
 
   let state: UnlockCardState = createLoadingState();

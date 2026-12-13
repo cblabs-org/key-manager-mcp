@@ -422,8 +422,8 @@ class TestVaultV2Envelope:
 
         vmk = v2_vault.unlock_vmk_with_password("master-pw")
         try:
-            # Before signing, manifest_mac is None -> verify returns True
-            assert v2_vault.verify_manifest_bytes(canonical, vmk) is True
+            # Fail closed: before signing, manifest_mac is None -> verify returns False
+            assert v2_vault.verify_manifest_bytes(canonical, vmk) is False
 
             mac = v2_vault.sign_manifest_bytes(canonical, vmk)
             assert len(mac) == 64

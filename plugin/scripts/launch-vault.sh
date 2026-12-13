@@ -1,8 +1,11 @@
 #!/usr/bin/env sh
+# Key Manager MCP (c) 2026 CB Labs
+# https://github.com/matthewmcneill/key-manager-mcp
+# SPDX-License-Identifier: Apache-2.0
+# Module: plugin/scripts/launch-vault.sh
+# Description: POSIX stdio wrapper delegating cleanly to launch_vault.py (or falling back
+#              to a verified key-manager-mcp virtualenv) without emitting stdout noise.
 set -eu
-
-# Launch key_manager.server cleanly over stdio without writing to stdout.
-# Delegates to the cross-platform launch_vault.py helper when python3 is available.
 
 SCRIPT_DIR=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
 if [ -f "${SCRIPT_DIR}/launch_vault.py" ]; then
@@ -55,14 +58,14 @@ if [ -z "$PYTHON_BIN" ]; then
     CANDIDATE_ROOT=$(CDPATH= cd -P -- "${SCRIPT_DIR}/../.." 2>/dev/null && pwd || true)
   fi
 
-  if [ -n "$CANDIDATE_ROOT" ]; then
+  if [ -n "$CANDIDATE_ROOT" ] && [ -f "${CANDIDATE_ROOT}/pyproject.toml" ] && grep -Eq 'name *= *["'\'']key-manager-mcp["'\'']' "${CANDIDATE_ROOT}/pyproject.toml"; then
     if check_python_has_km "${CANDIDATE_ROOT}/.venv/bin/python"; then
       PYTHON_BIN="${CANDIDATE_ROOT}/.venv/bin/python"
       REPO_DIR="${REPO_DIR:-$CANDIDATE_ROOT}"
     elif check_python_has_km "${CANDIDATE_ROOT}/.venv/bin/python3"; then
       PYTHON_BIN="${CANDIDATE_ROOT}/.venv/bin/python3"
       REPO_DIR="${REPO_DIR:-$CANDIDATE_ROOT}"
-    elif [ -f "${CANDIDATE_ROOT}/pyproject.toml" ]; then
+    else
       REPO_DIR="${REPO_DIR:-$CANDIDATE_ROOT}"
     fi
   fi

@@ -1,14 +1,27 @@
+/*
+ * Key Manager MCP (c) 2026 CB Labs
+ * https://github.com/matthewmcneill/key-manager-mcp
+ * SPDX-License-Identifier: Apache-2.0
+ * Module: ui/src/unlock-card/views.ts
+ * Description: Zero-innerHTML state views (`loading`, `locked`, `unlocked`, `unknown`,
+ *              `cancelled`, `error`) and 1s countdown DOM updater for Unlock Card.
+ * Exported API: renderUnlockCard, tickUnlockCardDom, UnlockCardCallbacks
+ */
+
 import { clearElement, el } from "../shared/dom";
 import {
   computeProgressRatio,
   computeRemainingSeconds,
   formatCountdown,
   getTtlUrgency,
+  parseDurationSeconds,
 } from "../shared/ttl";
 import {
+  findRiskyInterpreterCommands,
   formatTapWaitingLabel,
   formatUseTapInsteadLabel,
   isValidServiceName,
+  parseAllowedCommandsInput,
   resolvePrimaryTapSlot,
   type AddServiceInput,
   type ImportSecretInput,
@@ -19,6 +32,7 @@ import {
 import {
   createMetadataList,
   createPasswordField,
+  createPolicyBadges,
   createServiceHeader,
   createSlotSelectField,
   createStatusFeedback,
@@ -749,9 +763,30 @@ function renderLockedView(
 
   const errorBanner = renderCooldownErrorBanner(state.inlineError, cooldownSec);
 
+  const requestedSecs = parseDurationSeconds(state.requestedTtl);
+  const defaultSecs = parseDurationSeconds(entry.default_ttl || "4h");
+  const isUnusuallyLongTtl = Boolean(
+    requestedSecs !== null &&
+      (requestedSecs > 8 * 3600 ||
+        (defaultSecs !== null && requestedSecs > defaultSecs * 2)),
+  );
+  const ttlWarningBanner = isUnusuallyLongTtl
+    ? el(
+        "div",
+        { className: "km-banner km-banner--warning", role: "status" },
+        el(
+          "span",
+          null,
+          `Agent requested TTL '${state.requestedTtl}' (service default: '${entry.default_ttl || "4h"}'). Review before unlocking.`,
+        ),
+      )
+    : null;
+
   const bodyNodes: Array<HTMLElement | null> = [
     createServiceHeader(entry),
     createMetadataList(entry),
+    createPolicyBadges(entry),
+    ttlWarningBanner,
     noticeBanner,
     errorBanner,
   ];
@@ -1342,7 +1377,7 @@ function renderUnknownView(
     ? el(
         "div",
         { className: "uc-v2-banner" },
-        el("span", { className: "badge badge-info" }, "Encrypted with Vault v2"),
+        el("span", { className: "badge badge-info" }, "Vault v2 Protected"),
         el(
           "span",
           { className: "km-hint" },
@@ -1354,31 +1389,14 @@ function renderUnknownView(
       )
     : null;
 
-  const secretInputsNode = useV2Tap
-    ? slotField
-      ? el(
-          "div",
-          { className: "uc-field-pair" },
-          secretField.container,
-          slotField.container,
-        )
-      : secretField.container
-    : el(
-        "div",
-        { className: "uc-field-pair" },
-        secretField.container,
-        vaultPwField?.container ?? null,
-      );
-
   const secretGroup = el(
     "div",
     {
       className: "uc-type-section",
       hidden: draft.type !== "secret",
     },
-    v2SecretBanner,
     envVarField.container,
-    secretInputsNode,
+    secretField.container,
     el(
       "label",
       { className: "km-checkbox-row", htmlFor: "uc-unknown-unlock-now" },
@@ -1411,6 +1429,136 @@ function renderUnknownView(
     unlockCmdField.container,
   );
 
+  const allowedCommandsField = createTextField({
+    id: "uc-unknown-allowed-commands",
+    name: "allowed_commands",
+    label: "Allowed Commands (optional)",
+    value: draft.allowedCommandsRaw ?? "",
+    mono: true,
+    identifier: true,
+    placeholder: "e.g. gh, stripe, kubectl",
+  });
+  const allowedCommandsRiskWarn = el("p", {
+    className: "km-banner km-banner--warning",
+    role: "status",
+    hidden: true,
+  });
+  const allowShellCheckbox = el("input", {
+    id: "uc-unknown-allow-shell",
+    name: "allow_shell",
+    type: "checkbox",
+    checked: Boolean(draft.allowShell),
+  });
+  const allowShellRow = el(
+    "div",
+    { className: "km-field" },
+    el(
+      "label",
+      { className: "km-checkbox-row", htmlFor: "uc-unknown-allow-shell" },
+      allowShellCheckbox,
+      "Allow unrestricted shell (shell=True)",
+    ),
+    el(
+      "span",
+      { className: "km-hint" },
+      "Off by default (direct exec, no shell metacharacters). Disabled when Allowed Commands is set.",
+    ),
+  );
+  const lockOnSleepCheckbox = el("input", {
+    id: "uc-unknown-lock-on-sleep",
+    name: "lock_on_sleep",
+    type: "checkbox",
+    checked: Boolean(draft.lockOnSleep),
+  });
+  const confirmEachUseCheckbox = el("input", {
+    id: "uc-unknown-confirm-each-use",
+    name: "confirm_each_use",
+    type: "checkbox",
+    checked: Boolean(draft.confirmEachUse),
+  });
+
+  const syncPolicyPreviewUi = (): void => {
+    const raw = allowedCommandsField.input.value;
+    const parsed = parseAllowedCommandsInput(raw);
+    if (parsed.length > 0) {
+      allowShellCheckbox.checked = false;
+      allowShellCheckbox.disabled = true;
+    } else {
+      allowShellCheckbox.disabled = false;
+    }
+    const risky = findRiskyInterpreterCommands(parsed);
+    if (risky.length > 0) {
+      allowedCommandsRiskWarn.textContent =
+        `Caution: ${risky.join(", ")} is a shell/interpreter that can execute arbitrary code and read injected secrets.`;
+      allowedCommandsRiskWarn.hidden = false;
+    } else {
+      allowedCommandsRiskWarn.textContent = "";
+      allowedCommandsRiskWarn.hidden = true;
+    }
+  };
+
+  allowedCommandsField.input.addEventListener("input", () => {
+    callbacks.onDraftChange({ allowedCommandsRaw: allowedCommandsField.input.value });
+    syncPolicyPreviewUi();
+  });
+  allowShellCheckbox.addEventListener("change", () => {
+    callbacks.onDraftChange({ allowShell: allowShellCheckbox.checked });
+  });
+  lockOnSleepCheckbox.addEventListener("change", () => {
+    callbacks.onDraftChange({ lockOnSleep: lockOnSleepCheckbox.checked });
+  });
+  confirmEachUseCheckbox.addEventListener("change", () => {
+    callbacks.onDraftChange({ confirmEachUse: confirmEachUseCheckbox.checked });
+  });
+  syncPolicyPreviewUi();
+
+  const policyDetails = el(
+    "details",
+    {
+      className: "uc-details",
+      open: Boolean(
+        draft.allowedCommandsRaw ||
+          draft.allowShell ||
+          draft.lockOnSleep ||
+          draft.confirmEachUse,
+      ),
+    },
+    el("summary", null, "Execution & Security Policy (optional)"),
+    el(
+      "div",
+      { className: "uc-details-body" },
+      el(
+        "div",
+        { className: "km-field", hidden: draft.type !== "secret" },
+        allowedCommandsField.container,
+        allowedCommandsRiskWarn,
+      ),
+      el("div", { hidden: draft.type !== "secret" }, allowShellRow),
+      el(
+        "label",
+        { className: "km-checkbox-row", htmlFor: "uc-unknown-lock-on-sleep" },
+        lockOnSleepCheckbox,
+        "Lock on system sleep",
+      ),
+      el(
+        "label",
+        { className: "km-checkbox-row", htmlFor: "uc-unknown-confirm-each-use" },
+        confirmEachUseCheckbox,
+        "Confirm each use",
+      ),
+    ),
+  );
+
+  const v2AuthSection = el(
+    "div",
+    {
+      className: "uc-type-section",
+      hidden: !(eligibility.isV2 || draft.type === "secret"),
+    },
+    v2SecretBanner,
+    useV2Tap ? slotField?.container ?? null : vaultPwField?.container ?? null,
+  );
+
   const submitBtn = el(
     "button",
     {
@@ -1419,7 +1567,7 @@ function renderUnknownView(
       disabled: state.busy,
     },
     state.busy
-      ? useV2Tap && draft.type === "secret"
+      ? useV2Tap
         ? formatTapWaitingLabel(currentSlot)
         : "Saving..."
       : draft.type === "secret" && draft.unlockImmediately
@@ -1435,7 +1583,6 @@ function renderUnknownView(
             type: "button",
             className: "btn btn-ghost btn-sm uc-auth-toggle",
             disabled: state.busy,
-            hidden: draft.type !== "secret",
           },
           useV2Tap ? "Try another way" : formatUseTapInsteadLabel(activeSlot),
         )
@@ -1452,12 +1599,20 @@ function renderUnknownView(
     secretGroup.hidden = selectedType !== "secret";
     sshGroup.hidden = selectedType !== "ssh";
     oauthGroup.hidden = selectedType !== "oauth";
+    v2AuthSection.hidden = !(eligibility.isV2 || selectedType === "secret");
+    const cmdParent = allowedCommandsField.container.parentElement;
+    if (cmdParent) cmdParent.hidden = selectedType !== "secret";
+    if (allowShellRow.parentElement) {
+      allowShellRow.parentElement.hidden = selectedType !== "secret";
+    }
     if (authToggleBtn) {
-      authToggleBtn.hidden = selectedType !== "secret";
+      authToggleBtn.hidden = false;
     }
     secretField.input.required = selectedType === "secret" && unlockNow;
     if (vaultPwField) {
-      vaultPwField.input.required = selectedType === "secret" && unlockNow;
+      vaultPwField.input.required = eligibility.isV2
+        ? true
+        : selectedType === "secret" && unlockNow;
     }
     if (!state.busy) {
       submitBtn.textContent =
@@ -1466,6 +1621,7 @@ function renderUnknownView(
           : "Register Service";
     }
   };
+  syncUnknownTypeUI(draft.type, draft.unlockImmediately);
 
   let currentType: ServiceType = draft.type;
   const typeOptions: ReadonlyArray<{ value: ServiceType; label: string }> = [
@@ -1525,7 +1681,7 @@ function renderUnknownView(
   });
 
   const tapStatusEl =
-    useV2Tap && state.busy && draft.type === "secret"
+    useV2Tap && state.busy
       ? createTapStatusPill(formatTapWaitingLabel(currentSlot))
       : null;
 
@@ -1547,6 +1703,8 @@ function renderUnknownView(
     secretGroup,
     sshGroup,
     oauthGroup,
+    policyDetails,
+    v2AuthSection,
     tapStatusEl,
     el(
       "div",
@@ -1580,6 +1738,10 @@ function renderUnknownView(
       sshHost: sshHostField.input.value,
       unlockCommand: unlockCmdField.input.value,
       unlockImmediately: unlockNowCheckbox.checked,
+      allowedCommandsRaw: allowedCommandsField.input.value,
+      allowShell: allowShellCheckbox.checked,
+      lockOnSleep: lockOnSleepCheckbox.checked,
+      confirmEachUse: confirmEachUseCheckbox.checked,
     };
 
     const validation = validateUnknownRegisterForm(
